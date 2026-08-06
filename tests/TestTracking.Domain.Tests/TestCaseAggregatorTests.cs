@@ -93,5 +93,28 @@ public sealed class TestCaseAggregatorTests
         Assert.Null(noExecution.PassRate);
     }
 
+    [Fact]
+    public void Latest_non_executing_result_keeps_each_case_not_run()
+    {
+        var cases = Enumerable.Range(1, 3).Select(Key).ToArray();
+        var links = cases.Select(testCase => new StoryTestCaseLink(_story, testCase)).ToArray();
+        var earlier = new DateTimeOffset(2026, 8, 5, 10, 0, 0, TimeSpan.FromHours(8));
+        var later = earlier.AddHours(1);
+        var results = new[]
+        {
+            new TestCaseResult(cases[0], 10, 1, TestOutcome.Passed, earlier),
+            new TestCaseResult(cases[0], 10, 2, TestOutcome.NotRun, later),
+            new TestCaseResult(cases[1], 10, 3, TestOutcome.Paused, later),
+            new TestCaseResult(cases[2], 10, 4, TestOutcome.Unspecified, later),
+        };
+
+        var summary = TestCaseAggregator.Aggregate(_story, links, results, new HashSet<int> { 10 });
+
+        Assert.Equal(3, summary.Total);
+        Assert.Equal(0, summary.Executed);
+        Assert.Equal(3, summary.NotRun);
+        Assert.Null(summary.PassRate);
+    }
+
     private TfsStableKey Key(int id) => new(_story.CollectionId, _story.ProjectId, id);
 }

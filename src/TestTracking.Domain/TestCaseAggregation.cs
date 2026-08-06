@@ -6,6 +6,9 @@ public enum TestOutcome
     Failed,
     Blocked,
     NotApplicable,
+    NotRun,
+    Paused,
+    Unspecified,
 }
 
 public readonly record struct StoryTestCaseLink(TfsStableKey StoryKey, TfsStableKey TestCaseKey);

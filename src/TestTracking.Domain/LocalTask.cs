@@ -8,6 +8,7 @@ public sealed class LocalTask
     private const int MaximumTagLength = 50;
 
     private readonly List<string> _tags = [];
+    private readonly System.Collections.ObjectModel.ReadOnlyCollection<string> _readOnlyTags;
     private string? _previousBlockReason;
 
     private LocalTask(
@@ -17,6 +18,7 @@ public sealed class LocalTask
         Guid projectId,
         DateTimeOffset createdAt)
     {
+        _readOnlyTags = _tags.AsReadOnly();
         Id = id;
         Title = RequiredText(title, MaximumTitleLength, nameof(title));
         TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
@@ -45,9 +47,7 @@ public sealed class LocalTask
 
     public TfsStableKey? LinkedStoryKey { get; private set; }
 
-    public IReadOnlyList<string> Tags => _tags;
-
-    public string? Description { get; private set; }
+    public IReadOnlyList<string> Tags => _readOnlyTags;
 
     public string? CurrentBlockReason { get; private set; }
 
@@ -80,12 +80,6 @@ public sealed class LocalTask
     public void AssignTestOwner(string testOwnerId, DateTimeOffset updatedAt)
     {
         TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
-        Touch(updatedAt);
-    }
-
-    public void SetDescription(string? description, DateTimeOffset updatedAt)
-    {
-        Description = OptionalText(description, MaximumLongTextLength, nameof(description));
         Touch(updatedAt);
     }
 

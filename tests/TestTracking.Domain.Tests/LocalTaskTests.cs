@@ -41,12 +41,11 @@ public sealed class LocalTaskTests
     }
 
     [Fact]
-    public void Text_fields_reject_values_over_2000_characters()
+    public void Notes_and_block_reason_reject_values_over_2000_characters()
     {
         var task = CreateTask();
         var tooLong = new string('x', 2001);
 
-        Assert.Throws<ArgumentException>(() => task.SetDescription(tooLong, Now));
         Assert.Throws<ArgumentException>(() => task.SetNotes(tooLong, Now));
         Assert.Throws<ArgumentException>(() => task.ChangeStatus(WorkStatus.Blocked, Now, tooLong));
     }
@@ -72,6 +71,19 @@ public sealed class LocalTaskTests
         task.SetTags([" Smoke ", "api", "SMOKE", "API", " Release-1 "], Now);
 
         Assert.Equal(["Smoke", "api", "Release-1"], task.Tags);
+    }
+
+    [Fact]
+    public void Tags_cannot_be_cast_back_to_a_mutable_collection()
+    {
+        var task = CreateTask();
+        task.SetTags(["Smoke"], Now);
+
+        var exposedCollection = Assert.IsAssignableFrom<ICollection<string>>(task.Tags);
+
+        Assert.True(exposedCollection.IsReadOnly);
+        Assert.Throws<NotSupportedException>(() => exposedCollection.Add("bypass-validation"));
+        Assert.Equal(["Smoke"], task.Tags);
     }
 
     [Fact]

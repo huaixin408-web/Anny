@@ -53,12 +53,16 @@ public static class TestCaseAggregator
                 case TestOutcome.NotApplicable:
                     notApplicable++;
                     break;
+                case TestOutcome.NotRun:
+                case TestOutcome.Paused:
+                case TestOutcome.Unspecified:
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(results), result.Outcome, "Unknown test outcome.");
             }
         }
 
-        var executed = latestByTestCase.Count;
+        var executed = passed + failed + blocked + notApplicable;
         return new TestCaseSummary(
             testCases.Length,
             executed,
