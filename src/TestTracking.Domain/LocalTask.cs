@@ -19,6 +19,16 @@ public sealed class LocalTask
         DateTimeOffset createdAt)
     {
         _readOnlyTags = _tags.AsReadOnly();
+        if (id == Guid.Empty)
+        {
+            throw new ArgumentException("Task ID cannot be empty.", nameof(id));
+        }
+
+        if (projectId == Guid.Empty)
+        {
+            throw new ArgumentException("Project ID cannot be empty.", nameof(projectId));
+        }
+
         Id = id;
         Title = RequiredText(title, MaximumTitleLength, nameof(title));
         TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
@@ -73,30 +83,35 @@ public sealed class LocalTask
 
     public void Rename(string title, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         Title = RequiredText(title, MaximumTitleLength, nameof(title));
         Touch(updatedAt);
     }
 
     public void AssignTestOwner(string testOwnerId, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
         Touch(updatedAt);
     }
 
     public void SetNotes(string? notes, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         Notes = OptionalText(notes, MaximumLongTextLength, nameof(notes));
         Touch(updatedAt);
     }
 
     public void SetPriority(int? priority, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         Priority = priority;
         Touch(updatedAt);
     }
 
     public void SetPercentComplete(int percentComplete, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         if (percentComplete is < 0 or > 100)
         {
             throw new ArgumentOutOfRangeException(nameof(percentComplete), "Percent complete must be between 0 and 100.");
@@ -118,6 +133,7 @@ public sealed class LocalTask
 
     public void SetTags(IEnumerable<string> tags, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         ArgumentNullException.ThrowIfNull(tags);
 
         var normalized = new List<string>();
@@ -143,6 +159,7 @@ public sealed class LocalTask
 
     public void SetSchedule(DateOnly? plannedStart, DateOnly? plannedEnd, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         if (plannedStart.HasValue != plannedEnd.HasValue)
         {
             throw new ArgumentException("Planned start and end must both be set or both be empty.");
@@ -168,6 +185,8 @@ public sealed class LocalTask
         {
             throw new ArgumentOutOfRangeException(nameof(newStatus));
         }
+
+        EnsureHumanUpdateIsChronological(changedAt);
 
         if (Status == newStatus)
         {
@@ -227,30 +246,42 @@ public sealed class LocalTask
 
     public void LinkStory(TfsStableKey storyKey, DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
+        ArgumentNullException.ThrowIfNull(storyKey);
         LinkedStoryKey = storyKey;
         Touch(updatedAt);
     }
 
     public void UnlinkStory(DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         LinkedStoryKey = null;
         Touch(updatedAt);
     }
 
     public void SoftDelete(DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         IsDeleted = true;
         Touch(updatedAt);
     }
 
     public void Restore(DateTimeOffset updatedAt)
     {
+        EnsureHumanUpdateIsChronological(updatedAt);
         IsDeleted = false;
         Touch(updatedAt);
     }
 
     public TaskTimelineData ToTimelineData() =>
-        new(Status, PlannedStart, PlannedEnd, LastHumanUpdatedAt, CompletedAt, IsDeleted);
+        TaskTimelineData.Create(
+            Status,
+            PlannedStart,
+            PlannedEnd,
+            LastHumanUpdatedAt,
+            CompletedAt,
+            CancelledAt,
+            IsDeleted);
 
     private string ResolveBlockReason(string? newReason, bool reusePreviousBlockReason)
     {
@@ -305,6 +336,14 @@ public sealed class LocalTask
         }
 
         return trimmed.Length == 0 ? null : trimmed;
+    }
+
+    private void EnsureHumanUpdateIsChronological(DateTimeOffset updatedAt)
+    {
+        if (updatedAt < LastHumanUpdatedAt)
+        {
+            throw new InvalidOperationException("Human update time cannot be earlier than the previous human update.");
+        }
     }
 
     private void Touch(DateTimeOffset updatedAt) => LastHumanUpdatedAt = updatedAt;

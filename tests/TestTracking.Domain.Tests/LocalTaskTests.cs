@@ -28,6 +28,17 @@ public sealed class LocalTaskTests
     {
         Assert.Throws<ArgumentException>(() => CreateTask(owner: " "));
         Assert.Throws<ArgumentException>(() => CreateTask(title: new string('x', 201)));
+        Assert.Throws<ArgumentNullException>(() => CreateTask(title: null!));
+        Assert.Throws<ArgumentNullException>(() => CreateTask(owner: null!));
+    }
+
+    [Fact]
+    public void Create_rejects_an_empty_task_or_project_id()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            LocalTask.Create(Guid.Empty, "Verify payment", "SID-123", Guid.NewGuid(), Now));
+        Assert.Throws<ArgumentException>(() =>
+            LocalTask.Create(Guid.NewGuid(), "Verify payment", "SID-123", Guid.Empty, Now));
     }
 
     [Fact]
@@ -38,6 +49,46 @@ public sealed class LocalTaskTests
         var task = CreateTask(owner: longIdentity);
 
         Assert.Equal(longIdentity, task.TestOwnerId);
+    }
+
+    [Fact]
+    public void Rename_trims_title_and_rejects_invalid_values()
+    {
+        var task = CreateTask();
+
+        task.Rename("  Renamed task  ", Now.AddMinutes(1));
+
+        Assert.Equal("Renamed task", task.Title);
+        Assert.Throws<ArgumentException>(() => task.Rename(" ", Now.AddMinutes(2)));
+        Assert.Throws<ArgumentNullException>(() => task.Rename(null!, Now.AddMinutes(2)));
+    }
+
+    [Fact]
+    public void Assign_owner_trims_identity_and_rejects_invalid_values()
+    {
+        var task = CreateTask();
+
+        task.AssignTestOwner("  SID-456  ", Now.AddMinutes(1));
+
+        Assert.Equal("SID-456", task.TestOwnerId);
+        Assert.Throws<ArgumentException>(() => task.AssignTestOwner(" ", Now.AddMinutes(2)));
+        Assert.Throws<ArgumentNullException>(() => task.AssignTestOwner(null!, Now.AddMinutes(2)));
+    }
+
+    [Fact]
+    public void Notes_and_priority_can_be_updated_and_cleared()
+    {
+        var task = CreateTask();
+
+        task.SetNotes("  Retest after deploy  ", Now.AddMinutes(1));
+        task.SetPriority(2, Now.AddMinutes(2));
+        Assert.Equal("Retest after deploy", task.Notes);
+        Assert.Equal(2, task.Priority);
+
+        task.SetNotes(" ", Now.AddMinutes(3));
+        task.SetPriority(null, Now.AddMinutes(4));
+        Assert.Null(task.Notes);
+        Assert.Null(task.Priority);
     }
 
     [Fact]
@@ -94,6 +145,7 @@ public sealed class LocalTaskTests
         Assert.Throws<ArgumentException>(() => task.SetTags(Enumerable.Range(1, 21).Select(i => $"tag-{i}"), Now));
         Assert.Throws<ArgumentException>(() => task.SetTags(["   "], Now));
         Assert.Throws<ArgumentException>(() => task.SetTags([new string('x', 51)], Now));
+        Assert.Throws<ArgumentNullException>(() => task.SetTags(null!, Now));
     }
 
     [Fact]
@@ -166,6 +218,38 @@ public sealed class LocalTaskTests
     }
 
     [Fact]
+    public void Same_blocked_status_keeps_null_reason_and_accepts_a_valid_replacement()
+    {
+        var task = CreateTask();
+        task.ChangeStatus(WorkStatus.Blocked, Now, "First reason");
+
+        var unchanged = task.ChangeStatus(WorkStatus.Blocked, Now.AddMinutes(1));
+
+        Assert.Null(unchanged.ArchivedBlockReason);
+        Assert.Equal("First reason", task.CurrentBlockReason);
+
+        task.ChangeStatus(WorkStatus.Blocked, Now.AddMinutes(2), "  Replacement reason  ");
+        Assert.Equal("Replacement reason", task.CurrentBlockReason);
+
+        Assert.Throws<ArgumentException>(() =>
+            task.ChangeStatus(WorkStatus.Blocked, Now.AddMinutes(3), " "));
+        Assert.Equal("Replacement reason", task.CurrentBlockReason);
+        Assert.Equal(Now.AddMinutes(2), task.LastHumanUpdatedAt);
+    }
+
+    [Fact]
+    public void Change_status_rejects_an_unknown_local_status_without_mutating()
+    {
+        var task = CreateTask();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            task.ChangeStatus((WorkStatus)999, Now));
+
+        Assert.Equal(WorkStatus.NotStarted, task.Status);
+        Assert.Equal(Now, task.LastHumanUpdatedAt);
+    }
+
+    [Fact]
     public void Rejected_blocked_transition_does_not_partially_leave_completed()
     {
         var task = CreateTask();
@@ -196,11 +280,94 @@ public sealed class LocalTaskTests
     public void Story_link_can_reference_a_stable_historical_story_key()
     {
         var task = CreateTask();
-        var key = new TfsStableKey(Guid.NewGuid(), Guid.NewGuid(), 1234);
+        var key = TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 1234);
 
         task.LinkStory(key, Now);
 
         Assert.Equal(key, task.LinkedStoryKey);
+    }
+
+    [Fact]
+    public void Story_link_can_be_removed()
+    {
+        var task = CreateTask();
+        task.LinkStory(TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 1234), Now);
+
+        task.UnlinkStory(Now.AddMinutes(1));
+
+        Assert.Null(task.LinkedStoryKey);
+        Assert.Equal(Now.AddMinutes(1), task.LastHumanUpdatedAt);
+    }
+
+    [Fact]
+    public void Story_link_rejects_null()
+    {
+        var task = CreateTask();
+
+        Assert.Throws<ArgumentNullException>(() => task.LinkStory(null!, Now));
+    }
+
+    [Fact]
+    public void Human_changes_reject_a_timestamp_earlier_than_the_last_human_update()
+    {
+        var earlier = Now.AddTicks(-1);
+        var story = TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 1234);
+        Action<LocalTask>[] mutations =
+        [
+            task => task.Rename("Renamed", earlier),
+            task => task.AssignTestOwner("SID-456", earlier),
+            task => task.SetNotes("Note", earlier),
+            task => task.SetPriority(1, earlier),
+            task => task.SetPercentComplete(10, earlier),
+            task => task.SetTags(["Smoke"], earlier),
+            task => task.SetSchedule(new DateOnly(2026, 8, 6), new DateOnly(2026, 8, 6), earlier),
+            task => task.ChangeStatus(WorkStatus.InProgress, earlier),
+            task => task.LinkStory(story, earlier),
+            task => task.UnlinkStory(earlier),
+            task => task.SoftDelete(earlier),
+            task => task.Restore(earlier),
+        ];
+
+        foreach (var mutation in mutations)
+        {
+            var task = CreateTask();
+
+            Assert.Throws<InvalidOperationException>(() => mutation(task));
+            Assert.Equal(Now, task.LastHumanUpdatedAt);
+        }
+    }
+
+    [Fact]
+    public void Completed_and_cancelled_transitions_cannot_move_back_in_time()
+    {
+        var completed = CreateTask();
+        Assert.Throws<InvalidOperationException>(() =>
+            completed.ChangeStatus(WorkStatus.Completed, Now.AddTicks(-1)));
+        Assert.Equal(WorkStatus.NotStarted, completed.Status);
+        Assert.Null(completed.CompletedAt);
+
+        var cancelled = CreateTask();
+        Assert.Throws<InvalidOperationException>(() =>
+            cancelled.ChangeStatus(WorkStatus.Cancelled, Now.AddTicks(-1)));
+        Assert.Equal(WorkStatus.NotStarted, cancelled.Status);
+        Assert.Null(cancelled.CancelledAt);
+    }
+
+    [Fact]
+    public void Timeline_data_can_be_created_from_a_local_task()
+    {
+        var task = CreateTask();
+        var date = new DateOnly(2026, 8, 6);
+        task.SetSchedule(date, date, Now);
+        task.ChangeStatus(WorkStatus.Completed, Now.AddMinutes(1));
+
+        var timeline = task.ToTimelineData();
+
+        Assert.Equal(WorkStatus.Completed, timeline.Status);
+        Assert.Equal(date, timeline.PlannedStart);
+        Assert.Equal(date, timeline.PlannedEnd);
+        Assert.Equal(Now.AddMinutes(1), timeline.CompletedAt);
+        Assert.Null(timeline.CancelledAt);
     }
 
     private static LocalTask CreateTask(string title = "Verify payment", string owner = "SID-123") =>

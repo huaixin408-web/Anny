@@ -11,8 +11,20 @@ public sealed class TfsStateMappingTests
         var project = Guid.NewGuid();
 
         Assert.Equal(
-            new TfsStableKey(collection, project, 42),
-            new TfsStableKey(collection, project, 42));
+            TfsStableKey.Create(collection, project, 42),
+            TfsStableKey.Create(collection, project, 42));
+    }
+
+    [Fact]
+    public void Stable_key_rejects_empty_ids_and_non_positive_work_item_id()
+    {
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+
+        Assert.Throws<ArgumentException>(() => TfsStableKey.Create(Guid.Empty, project, 42));
+        Assert.Throws<ArgumentException>(() => TfsStableKey.Create(collection, Guid.Empty, 42));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TfsStableKey.Create(collection, project, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TfsStableKey.Create(collection, project, -1));
     }
 
     [Fact]
@@ -41,5 +53,22 @@ public sealed class TfsStateMappingTests
             {
                 ["Bad configuration"] = (WorkStatus)999,
             }));
+    }
+
+    [Fact]
+    public void Mapping_rejects_null_or_invalid_configuration_input()
+    {
+        Assert.Throws<ArgumentNullException>(() => new TfsStateMapping(null!));
+        Assert.Throws<ArgumentException>(() =>
+            new TfsStateMapping(new Dictionary<string, WorkStatus> { [" "] = WorkStatus.NotStarted }));
+        Assert.Throws<ArgumentException>(() =>
+            new TfsStateMapping(new Dictionary<string, WorkStatus>
+            {
+                ["New"] = WorkStatus.NotStarted,
+                [" new "] = WorkStatus.InProgress,
+            }));
+
+        var mapping = new TfsStateMapping(new Dictionary<string, WorkStatus>());
+        Assert.Throws<ArgumentNullException>(() => mapping.Map(null!));
     }
 }

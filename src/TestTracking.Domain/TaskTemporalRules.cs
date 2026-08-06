@@ -5,11 +5,15 @@ public static class TaskTemporalRules
     private static readonly TimeZoneInfo ShanghaiTimeZone =
         TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
 
-    public static bool IsActive(TaskTimelineData task, DateTimeOffset now) =>
-        !task.IsDeleted && task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
+    public static bool IsActive(TaskTimelineData task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return !task.IsDeleted && task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
+    }
 
     public static bool IsCompletedThisWeek(TaskTimelineData task, DateTimeOffset now)
     {
+        ArgumentNullException.ThrowIfNull(task);
         var week = WeekWindow.ForShanghai(now);
         return !task.IsDeleted &&
                task.Status == WorkStatus.Completed &&
@@ -19,7 +23,8 @@ public static class TaskTemporalRules
 
     public static bool IsOverdue(TaskTimelineData task, DateTimeOffset now)
     {
-        if (!IsActive(task, now) || task.PlannedEnd is not { } plannedEnd)
+        ArgumentNullException.ThrowIfNull(task);
+        if (!IsActive(task) || task.PlannedEnd is not { } plannedEnd)
         {
             return false;
         }
@@ -29,7 +34,8 @@ public static class TaskTemporalRules
 
     public static bool IsNextWeek(TaskTimelineData task, DateTimeOffset now)
     {
-        if (!IsActive(task, now) ||
+        ArgumentNullException.ThrowIfNull(task);
+        if (!IsActive(task) ||
             task.PlannedStart is not { } plannedStart ||
             task.PlannedEnd is not { } plannedEnd)
         {
@@ -42,16 +48,22 @@ public static class TaskTemporalRules
         return plannedStart <= nextWeekEnd && plannedEnd >= nextWeekStart;
     }
 
-    public static bool IsUnscheduled(TaskTimelineData task) =>
-        !task.IsDeleted &&
-        task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled &&
-        task.PlannedStart is null &&
-        task.PlannedEnd is null;
+    public static bool IsUnscheduled(TaskTimelineData task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return !task.IsDeleted &&
+               task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled &&
+               task.PlannedStart is null &&
+               task.PlannedEnd is null;
+    }
 
-    public static bool IsStale(TaskTimelineData task, DateTimeOffset now) =>
-        !task.IsDeleted &&
-        task.Status is WorkStatus.InProgress or WorkStatus.Blocked &&
-        now - task.LastHumanUpdatedAt >= TimeSpan.FromDays(7);
+    public static bool IsStale(TaskTimelineData task, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return !task.IsDeleted &&
+               task.Status is WorkStatus.InProgress or WorkStatus.Blocked &&
+               now - task.LastHumanUpdatedAt >= TimeSpan.FromDays(7);
+    }
 
     private static DateOnly ShanghaiDate(DateTimeOffset instant) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(instant, ShanghaiTimeZone).DateTime);

@@ -8,6 +8,7 @@ public static class TestCaseAggregator
         IEnumerable<TestCaseResult> results,
         IReadOnlySet<int> configuredTestPlanIds)
     {
+        ArgumentNullException.ThrowIfNull(storyKey);
         ArgumentNullException.ThrowIfNull(links);
         ArgumentNullException.ThrowIfNull(results);
         ArgumentNullException.ThrowIfNull(configuredTestPlanIds);
@@ -19,18 +20,23 @@ public static class TestCaseAggregator
             .ToArray();
         var testCaseSet = testCases.ToHashSet();
 
-        var latestByTestCase = results
-            .Where(result =>
-                testCaseSet.Contains(result.TestCaseKey) &&
-                configuredTestPlanIds.Contains(result.TestPlanId) &&
-                result.CompletedDate.HasValue)
-            .GroupBy(result => result.TestCaseKey)
-            .ToDictionary(
-                group => group.Key,
-                group => group
-                    .OrderByDescending(result => result.CompletedDate)
-                    .ThenByDescending(result => result.ResultId)
-                    .First());
+        var latestByTestCase = new Dictionary<TfsStableKey, TestCaseResult>();
+        foreach (var result in results)
+        {
+            if (!testCaseSet.Contains(result.TestCaseKey) ||
+                !configuredTestPlanIds.Contains(result.TestPlanId) ||
+                result.CompletedDate is null)
+            {
+                continue;
+            }
+
+            if (!latestByTestCase.TryGetValue(result.TestCaseKey, out var current) ||
+                result.CompletedDate > current.CompletedDate ||
+                result.CompletedDate == current.CompletedDate && result.ResultId > current.ResultId)
+            {
+                latestByTestCase[result.TestCaseKey] = result;
+            }
+        }
 
         var passed = 0;
         var failed = 0;

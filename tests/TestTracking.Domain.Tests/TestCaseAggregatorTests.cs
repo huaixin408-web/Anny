@@ -4,8 +4,8 @@ namespace TestTracking.Domain.Tests;
 
 public sealed class TestCaseAggregatorTests
 {
-    private readonly TfsStableKey _story = new(Guid.NewGuid(), Guid.NewGuid(), 100);
-    private readonly TfsStableKey _otherStory = new(Guid.NewGuid(), Guid.NewGuid(), 200);
+    private readonly TfsStableKey _story = TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 100);
+    private readonly TfsStableKey _otherStory = TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 200);
 
     [Fact]
     public void Direct_story_test_cases_are_deduplicated_and_total_ignores_plan_scope()
@@ -116,5 +116,64 @@ public sealed class TestCaseAggregatorTests
         Assert.Null(summary.PassRate);
     }
 
-    private TfsStableKey Key(int id) => new(_story.CollectionId, _story.ProjectId, id);
+    [Fact]
+    public void Aggregate_rejects_null_inputs_and_unknown_outcome()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            TestCaseAggregator.Aggregate(null!, [], [], new HashSet<int>()));
+        Assert.Throws<ArgumentNullException>(() =>
+            TestCaseAggregator.Aggregate(_story, null!, [], new HashSet<int>()));
+        Assert.Throws<ArgumentNullException>(() =>
+            TestCaseAggregator.Aggregate(_story, [], null!, new HashSet<int>()));
+        Assert.Throws<ArgumentNullException>(() =>
+            TestCaseAggregator.Aggregate(_story, [], [], null!));
+
+        var testCase = Key(1);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            TestCaseAggregator.Aggregate(
+                _story,
+                [new StoryTestCaseLink(_story, testCase)],
+                [new TestCaseResult(testCase, 10, 1, (TestOutcome)999, DateTimeOffset.UtcNow)],
+                new HashSet<int> { 10 }));
+    }
+
+    [Fact]
+    public void Results_are_enumerated_once()
+    {
+        var testCase = Key(1);
+        var results = new SingleEnumerationEnumerable<TestCaseResult>(
+        [
+            new TestCaseResult(testCase, 10, 1, TestOutcome.Failed, DateTimeOffset.UtcNow),
+            new TestCaseResult(testCase, 10, 2, TestOutcome.Passed, DateTimeOffset.UtcNow.AddMinutes(1)),
+        ]);
+
+        var summary = TestCaseAggregator.Aggregate(
+            _story,
+            [new StoryTestCaseLink(_story, testCase)],
+            results,
+            new HashSet<int> { 10 });
+
+        Assert.Equal(1, results.EnumerationCount);
+        Assert.Equal(1, summary.Passed);
+    }
+
+    private TfsStableKey Key(int id) => TfsStableKey.Create(_story.CollectionId, _story.ProjectId, id);
+
+    private sealed class SingleEnumerationEnumerable<T>(IEnumerable<T> source) : IEnumerable<T>
+    {
+        public int EnumerationCount { get; private set; }
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            EnumerationCount++;
+            if (EnumerationCount > 1)
+            {
+                throw new InvalidOperationException("Sequence was enumerated more than once.");
+            }
+
+            return source.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }
