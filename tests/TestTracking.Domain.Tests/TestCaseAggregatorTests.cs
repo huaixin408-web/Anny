@@ -138,6 +138,45 @@ public sealed class TestCaseAggregatorTests
     }
 
     [Fact]
+    public void Aggregate_rejects_links_with_null_or_default_keys()
+    {
+        var testCase = Key(1);
+        var plans = new HashSet<int> { 10 };
+
+        Assert.Throws<ArgumentException>(() =>
+            TestCaseAggregator.Aggregate(
+                _story,
+                [new StoryTestCaseLink(null!, testCase)],
+                [],
+                plans));
+        Assert.Throws<ArgumentException>(() =>
+            TestCaseAggregator.Aggregate(
+                _story,
+                [new StoryTestCaseLink(_story, null!)],
+                [],
+                plans));
+        Assert.Throws<ArgumentException>(() =>
+            TestCaseAggregator.Aggregate(_story, [default], [], plans));
+    }
+
+    [Fact]
+    public void Aggregate_rejects_results_with_null_or_default_test_case_key()
+    {
+        var testCase = Key(1);
+        var links = new[] { new StoryTestCaseLink(_story, testCase) };
+        var plans = new HashSet<int> { 10 };
+
+        Assert.Throws<ArgumentException>(() =>
+            TestCaseAggregator.Aggregate(
+                _story,
+                links,
+                [new TestCaseResult(null!, 10, 1, TestOutcome.Passed, DateTimeOffset.UtcNow)],
+                plans));
+        Assert.Throws<ArgumentException>(() =>
+            TestCaseAggregator.Aggregate(_story, links, [default], plans));
+    }
+
+    [Fact]
     public void Results_are_enumerated_once()
     {
         var testCase = Key(1);

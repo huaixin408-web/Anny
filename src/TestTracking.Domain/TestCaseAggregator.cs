@@ -13,17 +13,29 @@ public static class TestCaseAggregator
         ArgumentNullException.ThrowIfNull(results);
         ArgumentNullException.ThrowIfNull(configuredTestPlanIds);
 
-        var testCases = links
-            .Where(link => link.StoryKey == storyKey)
-            .Select(link => link.TestCaseKey)
-            .Distinct()
-            .ToArray();
-        var testCaseSet = testCases.ToHashSet();
+        var testCases = new HashSet<TfsStableKey>();
+        foreach (var link in links)
+        {
+            if (link.StoryKey is null || link.TestCaseKey is null)
+            {
+                throw new ArgumentException("Story and test case keys cannot be null.", nameof(links));
+            }
+
+            if (link.StoryKey == storyKey)
+            {
+                testCases.Add(link.TestCaseKey);
+            }
+        }
 
         var latestByTestCase = new Dictionary<TfsStableKey, TestCaseResult>();
         foreach (var result in results)
         {
-            if (!testCaseSet.Contains(result.TestCaseKey) ||
+            if (result.TestCaseKey is null)
+            {
+                throw new ArgumentException("Test case key cannot be null.", nameof(results));
+            }
+
+            if (!testCases.Contains(result.TestCaseKey) ||
                 !configuredTestPlanIds.Contains(result.TestPlanId) ||
                 result.CompletedDate is null)
             {
@@ -70,13 +82,13 @@ public static class TestCaseAggregator
 
         var executed = passed + failed + blocked + notApplicable;
         return new TestCaseSummary(
-            testCases.Length,
+            testCases.Count,
             executed,
             passed,
             failed,
             blocked,
             notApplicable,
-            testCases.Length - executed,
+            testCases.Count - executed,
             executed == 0 ? null : decimal.Divide(passed, executed));
     }
 }
