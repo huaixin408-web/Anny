@@ -1,0 +1,317 @@
+namespace TestTracking.Domain;
+
+public sealed class LocalTask
+{
+    private const int MaximumTitleLength = 200;
+    private const int MaximumLongTextLength = 2000;
+    private const int MaximumTagCount = 20;
+    private const int MaximumTagLength = 50;
+
+    private readonly List<string> _tags = [];
+    private string? _previousBlockReason;
+
+    private LocalTask(
+        Guid id,
+        string title,
+        string testOwnerId,
+        Guid projectId,
+        DateTimeOffset createdAt)
+    {
+        Id = id;
+        Title = RequiredText(title, MaximumTitleLength, nameof(title));
+        TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
+        ProjectId = projectId;
+        Status = WorkStatus.NotStarted;
+        LastHumanUpdatedAt = createdAt;
+    }
+
+    public Guid Id { get; }
+
+    public string Title { get; private set; }
+
+    public string TestOwnerId { get; private set; }
+
+    public WorkStatus Status { get; private set; }
+
+    public int PercentComplete { get; private set; }
+
+    public DateOnly? PlannedStart { get; private set; }
+
+    public DateOnly? PlannedEnd { get; private set; }
+
+    public int? Priority { get; private set; }
+
+    public Guid ProjectId { get; }
+
+    public TfsStableKey? LinkedStoryKey { get; private set; }
+
+    public IReadOnlyList<string> Tags => _tags;
+
+    public string? Description { get; private set; }
+
+    public string? CurrentBlockReason { get; private set; }
+
+    public string? Notes { get; private set; }
+
+    public DateTimeOffset? CompletedAt { get; private set; }
+
+    public DateTimeOffset? CancelledAt { get; private set; }
+
+    public DateTimeOffset LastHumanUpdatedAt { get; private set; }
+
+    public bool IsDeleted { get; private set; }
+
+    public int PreviousNonCompletedPercent { get; private set; }
+
+    public static LocalTask Create(
+        Guid id,
+        string title,
+        string testOwnerId,
+        Guid projectId,
+        DateTimeOffset createdAt) =>
+        new(id, title, testOwnerId, projectId, createdAt);
+
+    public void Rename(string title, DateTimeOffset updatedAt)
+    {
+        Title = RequiredText(title, MaximumTitleLength, nameof(title));
+        Touch(updatedAt);
+    }
+
+    public void AssignTestOwner(string testOwnerId, DateTimeOffset updatedAt)
+    {
+        TestOwnerId = RequiredIdentity(testOwnerId, nameof(testOwnerId));
+        Touch(updatedAt);
+    }
+
+    public void SetDescription(string? description, DateTimeOffset updatedAt)
+    {
+        Description = OptionalText(description, MaximumLongTextLength, nameof(description));
+        Touch(updatedAt);
+    }
+
+    public void SetNotes(string? notes, DateTimeOffset updatedAt)
+    {
+        Notes = OptionalText(notes, MaximumLongTextLength, nameof(notes));
+        Touch(updatedAt);
+    }
+
+    public void SetPriority(int? priority, DateTimeOffset updatedAt)
+    {
+        Priority = priority;
+        Touch(updatedAt);
+    }
+
+    public void SetPercentComplete(int percentComplete, DateTimeOffset updatedAt)
+    {
+        if (percentComplete is < 0 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(percentComplete), "Percent complete must be between 0 and 100.");
+        }
+
+        if (Status == WorkStatus.Completed && percentComplete != 100)
+        {
+            throw new InvalidOperationException("A completed task must remain at 100 percent.");
+        }
+
+        PercentComplete = percentComplete;
+        if (Status != WorkStatus.Completed)
+        {
+            PreviousNonCompletedPercent = percentComplete;
+        }
+
+        Touch(updatedAt);
+    }
+
+    public void SetTags(IEnumerable<string> tags, DateTimeOffset updatedAt)
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+
+        var normalized = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tag in tags)
+        {
+            var value = RequiredText(tag, MaximumTagLength, nameof(tags));
+            if (seen.Add(value))
+            {
+                normalized.Add(value);
+            }
+        }
+
+        if (normalized.Count > MaximumTagCount)
+        {
+            throw new ArgumentException($"A task can have at most {MaximumTagCount} tags.", nameof(tags));
+        }
+
+        _tags.Clear();
+        _tags.AddRange(normalized);
+        Touch(updatedAt);
+    }
+
+    public void SetSchedule(DateOnly? plannedStart, DateOnly? plannedEnd, DateTimeOffset updatedAt)
+    {
+        if (plannedStart.HasValue != plannedEnd.HasValue)
+        {
+            throw new ArgumentException("Planned start and end must both be set or both be empty.");
+        }
+
+        if (plannedStart > plannedEnd)
+        {
+            throw new ArgumentException("Planned end cannot be before planned start.");
+        }
+
+        PlannedStart = plannedStart;
+        PlannedEnd = plannedEnd;
+        Touch(updatedAt);
+    }
+
+    public StatusChangeResult ChangeStatus(
+        WorkStatus newStatus,
+        DateTimeOffset changedAt,
+        string? blockReason = null,
+        bool reusePreviousBlockReason = false)
+    {
+        if (!Enum.IsDefined(newStatus))
+        {
+            throw new ArgumentOutOfRangeException(nameof(newStatus));
+        }
+
+        if (Status == newStatus)
+        {
+            if (newStatus == WorkStatus.Blocked && blockReason is not null)
+            {
+                CurrentBlockReason = RequiredText(blockReason, MaximumLongTextLength, nameof(blockReason));
+            }
+
+            Touch(changedAt);
+            return default;
+        }
+
+        var resolvedBlockReason = newStatus == WorkStatus.Blocked
+            ? ResolveBlockReason(blockReason, reusePreviousBlockReason)
+            : null;
+
+        string? archivedBlockReason = null;
+        if (Status == WorkStatus.Blocked)
+        {
+            archivedBlockReason = CurrentBlockReason;
+            _previousBlockReason = CurrentBlockReason;
+            CurrentBlockReason = null;
+        }
+
+        if (Status == WorkStatus.Completed)
+        {
+            CompletedAt = null;
+            PercentComplete = PreviousNonCompletedPercent;
+        }
+
+        if (Status == WorkStatus.Cancelled)
+        {
+            CancelledAt = null;
+        }
+
+        if (newStatus == WorkStatus.Blocked)
+        {
+            CurrentBlockReason = resolvedBlockReason;
+        }
+
+        if (newStatus == WorkStatus.Completed)
+        {
+            PreviousNonCompletedPercent = PercentComplete;
+            PercentComplete = 100;
+            CompletedAt = changedAt;
+        }
+
+        if (newStatus == WorkStatus.Cancelled)
+        {
+            CancelledAt = changedAt;
+        }
+
+        Status = newStatus;
+        Touch(changedAt);
+        return new StatusChangeResult(archivedBlockReason);
+    }
+
+    public void LinkStory(TfsStableKey storyKey, DateTimeOffset updatedAt)
+    {
+        LinkedStoryKey = storyKey;
+        Touch(updatedAt);
+    }
+
+    public void UnlinkStory(DateTimeOffset updatedAt)
+    {
+        LinkedStoryKey = null;
+        Touch(updatedAt);
+    }
+
+    public void SoftDelete(DateTimeOffset updatedAt)
+    {
+        IsDeleted = true;
+        Touch(updatedAt);
+    }
+
+    public void Restore(DateTimeOffset updatedAt)
+    {
+        IsDeleted = false;
+        Touch(updatedAt);
+    }
+
+    public TaskTimelineData ToTimelineData() =>
+        new(Status, PlannedStart, PlannedEnd, LastHumanUpdatedAt, CompletedAt, IsDeleted);
+
+    private string ResolveBlockReason(string? newReason, bool reusePreviousBlockReason)
+    {
+        if (!string.IsNullOrWhiteSpace(newReason))
+        {
+            return RequiredText(newReason, MaximumLongTextLength, nameof(newReason));
+        }
+
+        if (reusePreviousBlockReason && _previousBlockReason is not null)
+        {
+            return _previousBlockReason;
+        }
+
+        throw new InvalidOperationException("Entering Blocked requires a new reason or explicit reuse of the previous reason.");
+    }
+
+    private static string RequiredText(string value, int maximumLength, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameterName);
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > maximumLength)
+        {
+            throw new ArgumentException($"Value must contain 1 to {maximumLength} characters after trimming.", parameterName);
+        }
+
+        return trimmed;
+    }
+
+    private static string RequiredIdentity(string value, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameterName);
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+        {
+            throw new ArgumentException("Value is required.", parameterName);
+        }
+
+        return trimmed;
+    }
+
+    private static string? OptionalText(string? value, int maximumLength, string parameterName)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > maximumLength)
+        {
+            throw new ArgumentException($"Value cannot exceed {maximumLength} characters after trimming.", parameterName);
+        }
+
+        return trimmed.Length == 0 ? null : trimmed;
+    }
+
+    private void Touch(DateTimeOffset updatedAt) => LastHumanUpdatedAt = updatedAt;
+}
