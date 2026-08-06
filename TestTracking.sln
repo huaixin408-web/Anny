@@ -11,6 +11,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{EEAFB422
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TestTracking.Domain.Tests", "tests\TestTracking.Domain.Tests\TestTracking.Domain.Tests.csproj", "{CD0F95E6-2E2F-469D-9232-964073571EA4}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TestTracking.Infrastructure", "src\TestTracking.Infrastructure\TestTracking.Infrastructure.csproj", "{98053243-2B16-41BD-907F-7AD832190D7D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TestTracking.Infrastructure.Tests", "tests\TestTracking.Infrastructure.Tests\TestTracking.Infrastructure.Tests.csproj", "{556DF73D-0419-439B-AEDD-97157A2D1836}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,9 +32,19 @@ Global
 		{CD0F95E6-2E2F-469D-9232-964073571EA4}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{CD0F95E6-2E2F-469D-9232-964073571EA4}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{CD0F95E6-2E2F-469D-9232-964073571EA4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{98053243-2B16-41BD-907F-7AD832190D7D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{98053243-2B16-41BD-907F-7AD832190D7D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{98053243-2B16-41BD-907F-7AD832190D7D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{98053243-2B16-41BD-907F-7AD832190D7D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{556DF73D-0419-439B-AEDD-97157A2D1836}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{556DF73D-0419-439B-AEDD-97157A2D1836}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{556DF73D-0419-439B-AEDD-97157A2D1836}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{556DF73D-0419-439B-AEDD-97157A2D1836}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{37929F3E-8C1B-4CA3-8044-E1CC382C36D2} = {03E067A3-F1E8-406D-8871-DF851C285501}
 		{CD0F95E6-2E2F-469D-9232-964073571EA4} = {EEAFB422-313D-4B4B-BF47-D2D8291081D2}
+		{98053243-2B16-41BD-907F-7AD832190D7D} = {03E067A3-F1E8-406D-8871-DF851C285501}
+		{556DF73D-0419-439B-AEDD-97157A2D1836} = {EEAFB422-313D-4B4B-BF47-D2D8291081D2}
 	EndGlobalSection
 EndGlobal
