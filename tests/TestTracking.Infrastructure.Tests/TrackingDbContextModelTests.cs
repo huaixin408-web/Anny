@@ -30,10 +30,32 @@ public sealed class TrackingDbContextModelTests
             index.Properties.Select(property => property.Name).SequenceEqual(
                 [nameof(LocalTaskTagEntity.LocalTaskId), nameof(LocalTaskTagEntity.NormalizedName)]));
 
+        var storyTag = context.Model.FindEntityType(typeof(StoryExtensionTagEntity))!;
+        Assert.Contains(storyTag.GetIndexes(), index =>
+            index.IsUnique &&
+            index.Properties.Select(property => property.Name).SequenceEqual(
+                [
+                    nameof(StoryExtensionTagEntity.CollectionId),
+                    nameof(StoryExtensionTagEntity.ProjectId),
+                    nameof(StoryExtensionTagEntity.WorkItemId),
+                    nameof(StoryExtensionTagEntity.NormalizedName),
+                ]));
+
         var configuration = context.Model.FindEntityType(typeof(SyncConfigurationEntity))!;
         Assert.Equal(500, configuration.FindProperty(nameof(SyncConfigurationEntity.SecretReference))!.GetMaxLength());
-        Assert.Contains(configuration.GetIndexes(), index =>
-            index.IsUnique && index.Properties.Single().Name == nameof(SyncConfigurationEntity.ConfigVersion));
+        Assert.Contains(configuration.GetKeys(), key =>
+            !ReferenceEquals(key, configuration.FindPrimaryKey()) &&
+            key.Properties.Select(property => property.Name).SequenceEqual(
+                [nameof(SyncConfigurationEntity.Id), nameof(SyncConfigurationEntity.ConfigVersion)]));
+
+        var scope = context.Model.FindEntityType(typeof(SyncScopeEntity))!;
+        var configurationForeignKey = Assert.Single(scope.GetForeignKeys());
+        Assert.Equal(
+            [nameof(SyncScopeEntity.ConfigurationId), nameof(SyncScopeEntity.ConfigVersion)],
+            configurationForeignKey.Properties.Select(property => property.Name));
+        Assert.Equal(
+            [nameof(SyncConfigurationEntity.Id), nameof(SyncConfigurationEntity.ConfigVersion)],
+            configurationForeignKey.PrincipalKey.Properties.Select(property => property.Name));
     }
 
     [Fact]
@@ -46,6 +68,59 @@ public sealed class TrackingDbContextModelTests
 
         Assert.Equal("Regression", first.Name);
         Assert.Equal(first.NormalizedName, second.NormalizedName);
+    }
+
+    [Fact]
+    public async Task Duplicate_case_insensitive_tag_keys_are_rejected()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = new LocalTaskEntity
+        {
+            Id = Guid.NewGuid(),
+            Title = "Duplicate tags",
+            TestOwnerId = "ad-user-1",
+            ProjectId = Guid.NewGuid(),
+            LastHumanUpdatedAt = DateTimeOffset.UtcNow,
+            RowVersion = [1],
+        };
+        task.Tags.Add(LocalTaskTagEntity.Create(task.Id, "Regression"));
+        task.Tags.Add(LocalTaskTagEntity.Create(task.Id, "regression"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            context.LocalTasks.Add(task);
+            await context.SaveChangesAsync();
+        });
+    }
+
+    [Fact]
+    public async Task Duplicate_case_insensitive_story_tag_keys_are_rejected()
+    {
+        await using var context = TestContextFactory.Create();
+        var story = new StoryExtensionEntity
+        {
+            CollectionId = Guid.NewGuid(),
+            ProjectId = Guid.NewGuid(),
+            WorkItemId = 42,
+            LastHumanUpdatedAt = DateTimeOffset.UtcNow,
+            RowVersion = [1],
+        };
+        story.Tags.Add(StoryExtensionTagEntity.Create(
+            story.CollectionId,
+            story.ProjectId,
+            story.WorkItemId,
+            "Regression"));
+        story.Tags.Add(StoryExtensionTagEntity.Create(
+            story.CollectionId,
+            story.ProjectId,
+            story.WorkItemId,
+            "regression"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            context.StoryExtensions.Add(story);
+            await context.SaveChangesAsync();
+        });
     }
 }
 

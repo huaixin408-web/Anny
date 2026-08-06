@@ -1,14 +1,10 @@
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using TestTracking.Infrastructure.Persistence;
 
 #nullable disable
 
 namespace TestTracking.Infrastructure.Migrations;
 
-[DbContext(typeof(TrackingDbContext))]
-[Migration("20260806000000_InitialPersistence")]
-public sealed class InitialPersistence : Migration
+public sealed partial class InitialPersistence : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
@@ -100,9 +96,10 @@ public sealed class InitialPersistence : Migration
                 [Name] nvarchar(200) NOT NULL,
                 [SecretReference] nvarchar(500) NOT NULL,
                 [IsActive] bit NOT NULL,
-                CONSTRAINT [PK_SyncConfigurations] PRIMARY KEY ([Id])
+                CONSTRAINT [PK_SyncConfigurations] PRIMARY KEY ([Id]),
+                CONSTRAINT [AK_SyncConfigurations_Id_ConfigVersion] UNIQUE ([Id], [ConfigVersion])
             );
-            CREATE UNIQUE INDEX [IX_SyncConfigurations_ConfigVersion] ON [SyncConfigurations] ([ConfigVersion]);
+            CREATE INDEX [IX_SyncConfigurations_ConfigVersion] ON [SyncConfigurations] ([ConfigVersion]);
 
             CREATE TABLE [SyncScopes] (
                 [Id] uniqueidentifier NOT NULL,
@@ -111,7 +108,10 @@ public sealed class InitialPersistence : Migration
                 [CollectionId] uniqueidentifier NOT NULL,
                 [ProjectId] uniqueidentifier NOT NULL,
                 [ScopeNodeId] nvarchar(200) NOT NULL,
-                CONSTRAINT [PK_SyncScopes] PRIMARY KEY ([Id])
+                CONSTRAINT [PK_SyncScopes] PRIMARY KEY ([Id]),
+                CONSTRAINT [FK_SyncScopes_SyncConfigurations]
+                    FOREIGN KEY ([ConfigurationId], [ConfigVersion])
+                    REFERENCES [SyncConfigurations] ([Id], [ConfigVersion])
             );
             CREATE UNIQUE INDEX [IX_SyncScopes_Config_Node]
                 ON [SyncScopes] ([ConfigurationId], [ConfigVersion], [ScopeNodeId]);
@@ -123,7 +123,10 @@ public sealed class InitialPersistence : Migration
                 [CollectionId] uniqueidentifier NOT NULL,
                 [ProjectId] uniqueidentifier NOT NULL,
                 [PlanId] int NOT NULL,
-                CONSTRAINT [PK_TestPlanSelections] PRIMARY KEY ([Id])
+                CONSTRAINT [PK_TestPlanSelections] PRIMARY KEY ([Id]),
+                CONSTRAINT [FK_TestPlanSelections_SyncConfigurations]
+                    FOREIGN KEY ([ConfigurationId], [ConfigVersion])
+                    REFERENCES [SyncConfigurations] ([Id], [ConfigVersion])
             );
             CREATE UNIQUE INDEX [IX_TestPlanSelections_Config_Plan]
                 ON [TestPlanSelections] ([ConfigurationId], [ConfigVersion], [CollectionId], [ProjectId], [PlanId]);
@@ -134,7 +137,10 @@ public sealed class InitialPersistence : Migration
                 [ConfigVersion] uniqueidentifier NOT NULL,
                 [TfsState] nvarchar(100) NOT NULL,
                 [WorkStatus] nvarchar(32) NOT NULL,
-                CONSTRAINT [PK_StateMappings] PRIMARY KEY ([Id])
+                CONSTRAINT [PK_StateMappings] PRIMARY KEY ([Id]),
+                CONSTRAINT [FK_StateMappings_SyncConfigurations]
+                    FOREIGN KEY ([ConfigurationId], [ConfigVersion])
+                    REFERENCES [SyncConfigurations] ([Id], [ConfigVersion])
             );
             CREATE UNIQUE INDEX [IX_StateMappings_Config_State]
                 ON [StateMappings] ([ConfigurationId], [ConfigVersion], [TfsState]);
@@ -145,7 +151,10 @@ public sealed class InitialPersistence : Migration
                 [ConfigVersion] uniqueidentifier NOT NULL,
                 [TfsIdentityId] nvarchar(200) NOT NULL,
                 [AdImmutableId] nvarchar(200) NOT NULL,
-                CONSTRAINT [PK_IdentityMappings] PRIMARY KEY ([Id])
+                CONSTRAINT [PK_IdentityMappings] PRIMARY KEY ([Id]),
+                CONSTRAINT [FK_IdentityMappings_SyncConfigurations]
+                    FOREIGN KEY ([ConfigurationId], [ConfigVersion])
+                    REFERENCES [SyncConfigurations] ([Id], [ConfigVersion])
             );
             CREATE UNIQUE INDEX [IX_IdentityMappings_Config_Identity]
                 ON [IdentityMappings] ([ConfigurationId], [ConfigVersion], [TfsIdentityId]);

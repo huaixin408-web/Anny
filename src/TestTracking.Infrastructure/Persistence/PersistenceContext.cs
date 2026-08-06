@@ -63,6 +63,7 @@ public sealed class TrackingDbContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        ConvertLocalTaskDeletesToSoftDeletes();
         AddAuditEvents();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
@@ -71,6 +72,7 @@ public sealed class TrackingDbContext : DbContext
         bool acceptAllChangesOnSuccess,
         CancellationToken cancellationToken = default)
     {
+        ConvertLocalTaskDeletesToSoftDeletes();
         AddAuditEvents();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
@@ -82,7 +84,7 @@ public sealed class TrackingDbContext : DbContext
         entity.Property(user => user.ImmutableId).HasMaxLength(200).ValueGeneratedNever();
         entity.Property(user => user.DisplayName).HasMaxLength(200).IsRequired();
         entity.Property(user => user.Email).HasMaxLength(320).IsRequired();
-        entity.HasIndex(user => user.Email);
+        entity.HasIndex(user => user.Email).HasDatabaseName("IX_TrackedUsers_Email");
     }
 
     private static void ConfigureProjects(EntityTypeBuilder<ProjectEntity> entity)
@@ -91,7 +93,7 @@ public sealed class TrackingDbContext : DbContext
         entity.HasKey(project => project.ProjectId);
         entity.Property(project => project.ProjectId).ValueGeneratedNever();
         entity.Property(project => project.Name).HasMaxLength(200).IsRequired();
-        entity.HasIndex(project => project.Name).IsUnique();
+        entity.HasIndex(project => project.Name).IsUnique().HasDatabaseName("IX_Projects_Name");
     }
 
     private static void ConfigureLocalTasks(EntityTypeBuilder<LocalTaskEntity> entity)
@@ -106,16 +108,21 @@ public sealed class TrackingDbContext : DbContext
         entity.Property(task => task.Status).HasConversion<string>().HasMaxLength(32);
         entity.Property(task => task.RowVersion).IsRowVersion();
         entity.HasQueryFilter(task => !task.IsDeleted);
-        entity.HasIndex(task => new { task.ProjectId, task.IsDeleted });
-        entity.HasIndex(task => task.TestOwnerId);
+        entity.HasIndex(task => new { task.ProjectId, task.IsDeleted })
+            .HasDatabaseName("IX_LocalTasks_ProjectId_IsDeleted");
+        entity.HasIndex(task => task.TestOwnerId).HasDatabaseName("IX_LocalTasks_TestOwnerId");
 
         var tag = entity.OwnsMany<LocalTaskTagEntity>(task => task.Tags);
         tag.ToTable("LocalTaskTags");
-        tag.WithOwner(value => value.LocalTask).HasForeignKey(value => value.LocalTaskId);
+        tag.WithOwner(value => value.LocalTask)
+            .HasForeignKey(value => value.LocalTaskId)
+            .HasConstraintName("FK_LocalTaskTags_LocalTasks_LocalTaskId");
         tag.HasKey(value => new { value.LocalTaskId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.LocalTaskId, value.NormalizedName }).IsUnique();
+        tag.HasIndex(value => new { value.LocalTaskId, value.NormalizedName })
+            .IsUnique()
+            .HasDatabaseName("IX_LocalTaskTags_LocalTaskId_NormalizedName");
     }
 
     private static void ConfigureStoryExtensions(EntityTypeBuilder<StoryExtensionEntity> entity)
@@ -125,16 +132,19 @@ public sealed class TrackingDbContext : DbContext
         entity.Property(story => story.TestOwnerId).HasMaxLength(200);
         entity.Property(story => story.Notes).HasMaxLength(2000);
         entity.Property(story => story.RowVersion).IsRowVersion();
-        entity.HasIndex(story => story.TestOwnerId);
+        entity.HasIndex(story => story.TestOwnerId).HasDatabaseName("IX_StoryExtensions_TestOwnerId");
 
         var tag = entity.OwnsMany<StoryExtensionTagEntity>(story => story.Tags);
         tag.ToTable("StoryExtensionTags");
-        tag.WithOwner(value => value.StoryExtension).HasForeignKey(
-            value => new { value.CollectionId, value.ProjectId, value.WorkItemId });
+        tag.WithOwner(value => value.StoryExtension)
+            .HasForeignKey(value => new { value.CollectionId, value.ProjectId, value.WorkItemId })
+            .HasConstraintName("FK_StoryExtensionTags_StoryExtensions");
         tag.HasKey(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName }).IsUnique();
+        tag.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName })
+            .IsUnique()
+            .HasDatabaseName("IX_StoryExtensionTags_Story_NormalizedName");
     }
 
     private static void ConfigureConfiguration(ModelBuilder modelBuilder)
@@ -144,46 +154,113 @@ public sealed class TrackingDbContext : DbContext
         configuration.HasKey(value => value.Id);
         configuration.Property(value => value.Name).HasMaxLength(200).IsRequired();
         configuration.Property(value => value.SecretReference).HasMaxLength(500).IsRequired();
-        configuration.HasIndex(value => value.ConfigVersion).IsUnique();
+        configuration.HasAlternateKey(value => new { value.Id, value.ConfigVersion })
+            .HasName("AK_SyncConfigurations_Id_ConfigVersion");
+        configuration.HasIndex(value => value.ConfigVersion)
+            .HasDatabaseName("IX_SyncConfigurations_ConfigVersion");
 
         var scope = modelBuilder.Entity<SyncScopeEntity>();
         scope.ToTable("SyncScopes");
         scope.HasKey(value => value.Id);
         scope.Property(value => value.ScopeNodeId).HasMaxLength(200).IsRequired();
-        scope.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.ScopeNodeId }).IsUnique();
+        scope.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.ScopeNodeId })
+            .IsUnique()
+            .HasDatabaseName("IX_SyncScopes_Config_Node");
+        scope.HasOne<SyncConfigurationEntity>()
+            .WithMany()
+            .HasForeignKey(value => new { value.ConfigurationId, value.ConfigVersion })
+            .HasPrincipalKey(value => new { value.Id, value.ConfigVersion })
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_SyncScopes_SyncConfigurations");
 
         var plan = modelBuilder.Entity<TestPlanSelectionEntity>();
         plan.ToTable("TestPlanSelections");
         plan.HasKey(value => value.Id);
-        plan.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.CollectionId, value.ProjectId, value.PlanId }).IsUnique();
+        plan.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.CollectionId, value.ProjectId, value.PlanId })
+            .IsUnique()
+            .HasDatabaseName("IX_TestPlanSelections_Config_Plan");
+        plan.HasOne<SyncConfigurationEntity>()
+            .WithMany()
+            .HasForeignKey(value => new { value.ConfigurationId, value.ConfigVersion })
+            .HasPrincipalKey(value => new { value.Id, value.ConfigVersion })
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_TestPlanSelections_SyncConfigurations");
 
         var state = modelBuilder.Entity<StateMappingEntity>();
         state.ToTable("StateMappings");
         state.HasKey(value => value.Id);
         state.Property(value => value.TfsState).HasMaxLength(100).IsRequired();
         state.Property(value => value.WorkStatus).HasConversion<string>().HasMaxLength(32);
-        state.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.TfsState }).IsUnique();
+        state.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.TfsState })
+            .IsUnique()
+            .HasDatabaseName("IX_StateMappings_Config_State");
+        state.HasOne<SyncConfigurationEntity>()
+            .WithMany()
+            .HasForeignKey(value => new { value.ConfigurationId, value.ConfigVersion })
+            .HasPrincipalKey(value => new { value.Id, value.ConfigVersion })
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_StateMappings_SyncConfigurations");
 
         var identity = modelBuilder.Entity<IdentityMappingEntity>();
         identity.ToTable("IdentityMappings");
         identity.HasKey(value => value.Id);
         identity.Property(value => value.TfsIdentityId).HasMaxLength(200).IsRequired();
         identity.Property(value => value.AdImmutableId).HasMaxLength(200).IsRequired();
-        identity.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.TfsIdentityId }).IsUnique();
+        identity.HasIndex(value => new { value.ConfigurationId, value.ConfigVersion, value.TfsIdentityId })
+            .IsUnique()
+            .HasDatabaseName("IX_IdentityMappings_Config_Identity");
+        identity.HasOne<SyncConfigurationEntity>()
+            .WithMany()
+            .HasForeignKey(value => new { value.ConfigurationId, value.ConfigVersion })
+            .HasPrincipalKey(value => new { value.Id, value.ConfigVersion })
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_IdentityMappings_SyncConfigurations");
     }
 
     private static void ConfigureAudit(EntityTypeBuilder<AuditEventEntity> entity)
     {
         entity.ToTable("AuditEvents");
         entity.HasKey(audit => audit.Id);
+        entity.Property(audit => audit.Id).UseIdentityColumn();
         entity.Property(audit => audit.ObjectType).HasMaxLength(200).IsRequired();
         entity.Property(audit => audit.ObjectId).HasMaxLength(500).IsRequired();
         entity.Property(audit => audit.Operation).HasMaxLength(50).IsRequired();
         entity.Property(audit => audit.ActorImmutableId).HasMaxLength(200).IsRequired();
         entity.Property(audit => audit.ActorDisplayName).HasMaxLength(200).IsRequired();
         entity.Property(audit => audit.RequestId).HasMaxLength(200).IsRequired();
-        entity.HasIndex(audit => new { audit.ObjectType, audit.ObjectId, audit.OccurredAt });
-        entity.HasIndex(audit => audit.RequestId);
+        entity.HasIndex(audit => new { audit.ObjectType, audit.ObjectId, audit.OccurredAt })
+            .HasDatabaseName("IX_AuditEvents_Object");
+        entity.HasIndex(audit => audit.RequestId).HasDatabaseName("IX_AuditEvents_RequestId");
+    }
+
+    private void ConvertLocalTaskDeletesToSoftDeletes()
+    {
+        ChangeTracker.DetectChanges();
+        var deletedTasks = ChangeTracker.Entries<LocalTaskEntity>()
+            .Where(entry => entry.State == EntityState.Deleted)
+            .ToArray();
+        if (deletedTasks.Length == 0)
+        {
+            return;
+        }
+
+        var deletedTaskIds = deletedTasks.Select(entry => entry.Entity.Id).ToHashSet();
+        var deletedAt = _timeProvider.UtcNow;
+        foreach (var entry in deletedTasks)
+        {
+            entry.State = EntityState.Unchanged;
+            entry.Entity.IsDeleted = true;
+            entry.Entity.DeletedAt = deletedAt;
+            entry.Entity.LastHumanUpdatedAt = deletedAt;
+        }
+
+        foreach (var tagEntry in ChangeTracker.Entries<LocalTaskTagEntity>()
+                     .Where(entry =>
+                         entry.State == EntityState.Deleted &&
+                         deletedTaskIds.Contains(entry.Entity.LocalTaskId)))
+        {
+            tagEntry.State = EntityState.Unchanged;
+        }
     }
 
     private void AddAuditEvents()

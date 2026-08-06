@@ -57,6 +57,7 @@ public sealed class LocalTaskStore
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
         _context.Entry(current).CurrentValues.SetValues(task);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
         var normalizedTags = requestedTags
             .Select(tag => LocalTaskTagEntity.Create(task.Id, tag))
             .ToDictionary(tag => tag.NormalizedName, StringComparer.Ordinal);
@@ -186,6 +187,7 @@ public sealed class StoryExtensionStore
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
         _context.Entry(current).CurrentValues.SetValues(story);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
         var normalizedTags = requestedTags
             .Select(tag => StoryExtensionTagEntity.Create(
                 story.CollectionId,

@@ -104,16 +104,110 @@ public sealed class PersistenceBehaviorTests
         Assert.Contains("changed by another user", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static LocalTaskEntity CreateTask(Guid id, bool isDeleted = false) => new()
+    [Fact]
+    public async Task Direct_remove_soft_deletes_task_preserves_tags_and_audits_soft_delete()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = CreateTask(Guid.NewGuid());
+        task.Tags.Add(LocalTaskTagEntity.Create(task.Id, "Regression"));
+        context.LocalTasks.Add(task);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var persisted = await context.LocalTasks.Include(value => value.Tags).SingleAsync();
+        context.LocalTasks.Remove(persisted);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        Assert.Empty(await context.LocalTasks.ToListAsync());
+        var deleted = await context.LocalTasks
+            .IgnoreQueryFilters()
+            .Include(value => value.Tags)
+            .SingleAsync();
+        Assert.True(deleted.IsDeleted);
+        Assert.Equal(Utc(1).AddMinutes(2).AddSeconds(3), deleted.DeletedAt);
+        Assert.Single(deleted.Tags);
+        Assert.Contains(await context.AuditEvents.ToListAsync(), value => value.Operation == "SoftDelete");
+    }
+
+    [Fact]
+    public async Task Local_task_tag_only_update_still_checks_parent_row_version()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = CreateTask(Guid.NewGuid());
+        context.LocalTasks.Add(task);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var detached = CreateTask(task.Id, projectId: task.ProjectId);
+        detached.Tags.Add(LocalTaskTagEntity.Create(task.Id, "NewTag"));
+
+        await Assert.ThrowsAsync<PersistenceConcurrencyException>(() =>
+            new LocalTaskStore(context).UpdateAsync(detached, [9]));
+    }
+
+    [Fact]
+    public async Task Story_extension_scalar_update_translates_stale_row_version()
+    {
+        await using var context = TestContextFactory.Create();
+        var story = CreateStory();
+        context.StoryExtensions.Add(story);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var detached = CreateStory(story.CollectionId, story.ProjectId, story.WorkItemId);
+        detached.Notes = "Changed";
+
+        await Assert.ThrowsAsync<PersistenceConcurrencyException>(() =>
+            new StoryExtensionStore(context).UpdateAsync(detached, [9]));
+    }
+
+    [Fact]
+    public async Task Story_extension_tag_only_update_still_checks_parent_row_version()
+    {
+        await using var context = TestContextFactory.Create();
+        var story = CreateStory();
+        context.StoryExtensions.Add(story);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var detached = CreateStory(story.CollectionId, story.ProjectId, story.WorkItemId);
+        detached.Tags.Add(StoryExtensionTagEntity.Create(
+            story.CollectionId,
+            story.ProjectId,
+            story.WorkItemId,
+            "NewTag"));
+
+        await Assert.ThrowsAsync<PersistenceConcurrencyException>(() =>
+            new StoryExtensionStore(context).UpdateAsync(detached, [9]));
+    }
+
+    private static LocalTaskEntity CreateTask(
+        Guid id,
+        bool isDeleted = false,
+        Guid? projectId = null) => new()
     {
         Id = id,
         Title = "Run regression suite",
         TestOwnerId = "ad-user-1",
         Status = WorkStatus.NotStarted,
-        ProjectId = Guid.NewGuid(),
+        ProjectId = projectId ?? Guid.NewGuid(),
         LastHumanUpdatedAt = Utc(1),
         IsDeleted = isDeleted,
         DeletedAt = isDeleted ? Utc(2) : null,
+        RowVersion = [1],
+    };
+
+    private static StoryExtensionEntity CreateStory(
+        Guid? collectionId = null,
+        Guid? projectId = null,
+        int workItemId = 42) => new()
+    {
+        CollectionId = collectionId ?? Guid.NewGuid(),
+        ProjectId = projectId ?? Guid.NewGuid(),
+        WorkItemId = workItemId,
+        TestOwnerId = "ad-user-1",
+        LastHumanUpdatedAt = Utc(1),
         RowVersion = [1],
     };
 
