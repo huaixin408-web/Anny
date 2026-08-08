@@ -23,7 +23,8 @@ public sealed class SyncSemanticsTests
 
         Assert.NotNull(await store.GetCurrentAsync());
         Assert.NotNull(await store.GetPreviousAsync());
-        Assert.Equal(2, store.Runs.Count(value => value.Status == SyncExecutionStatus.Succeeded));
+        Assert.Equal(3, store.Runs.Count(value => value.Status == SyncExecutionStatus.Succeeded));
+        Assert.Equal(2, store.PublishedSnapshots.Count);
         Assert.Empty(store.Staging);
     }
 
