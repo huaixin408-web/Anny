@@ -105,6 +105,29 @@ public sealed class SyncCoordinatorTests
         Assert.Null(await store.GetCurrentAsync());
     }
 
+    [Fact]
+    public async Task Cleanup_failures_after_publish_do_not_change_success_or_complete_again()
+    {
+        foreach (var cleanupException in new Exception[]
+        {
+            new OperationCanceledException("maintenance cancellation"),
+            new InvalidOperationException("maintenance failure"),
+        })
+        {
+            using var cancellation = new CancellationTokenSource();
+            var store = new CleanupFailingStore(cancellation, cleanupException);
+            var coordinator = new SyncCoordinator(new FakeReadClient(), new InMemorySyncLeaseProvider(), store);
+
+            var result = await coordinator.RunAsync(Configuration(), cancellation.Token);
+
+            Assert.Equal(SyncExecutionStatus.Succeeded, result.Status);
+            Assert.Equal(SyncExecutionStatus.Succeeded, Assert.Single(store.Inner.Runs).Status);
+            Assert.Equal(1, store.CompleteRunCalls);
+            Assert.Equal(1, store.CleanupCalls);
+            Assert.Equal(CancellationToken.None, store.CleanupToken);
+        }
+    }
+
     private static TfsSyncConfiguration Configuration() => new(
         Guid.NewGuid(),
         [new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")],
@@ -208,5 +231,54 @@ public sealed class SyncCoordinatorTests
     {
         public override Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) =>
             Task.FromException<TfsCapabilities>(new TaskCanceledException("simulated timeout"));
+    }
+
+    private sealed class CleanupFailingStore(
+        CancellationTokenSource cancellation,
+        Exception cleanupException) : ISyncSnapshotStore
+    {
+        public InMemorySyncSnapshotStore Inner { get; } = new();
+        public int CompleteRunCalls { get; private set; }
+        public int CleanupCalls { get; private set; }
+        public CancellationToken CleanupToken { get; private set; }
+
+        public Task StartRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default) =>
+            Inner.StartRunAsync(run, cancellationToken);
+
+        public Task CompleteRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default)
+        {
+            CompleteRunCalls++;
+            return Inner.CompleteRunAsync(run, cancellationToken);
+        }
+
+        public Task StageAsync(SyncStagingData staging, CancellationToken cancellationToken = default) =>
+            Inner.StageAsync(staging, cancellationToken);
+
+        public Task PublishAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken = default) =>
+            Inner.PublishAsync(runId, snapshotId, cancellationToken);
+
+        public async Task PublishAndCompleteAsync(
+            Guid runId,
+            Guid snapshotId,
+            SyncRunRecord completedRun,
+            CancellationToken cancellationToken = default)
+        {
+            await Inner.PublishAsync(runId, snapshotId, cancellationToken);
+            await CompleteRunAsync(completedRun, cancellationToken);
+            cancellation.Cancel();
+        }
+
+        public Task<SyncSnapshot?> GetCurrentAsync(CancellationToken cancellationToken = default) =>
+            Inner.GetCurrentAsync(cancellationToken);
+
+        public Task<SyncSnapshot?> GetPreviousAsync(CancellationToken cancellationToken = default) =>
+            Inner.GetPreviousAsync(cancellationToken);
+
+        public Task CleanupAsync(DateTimeOffset now, CancellationToken cancellationToken = default)
+        {
+            CleanupCalls++;
+            CleanupToken = cancellationToken;
+            throw cleanupException;
+        }
     }
 }

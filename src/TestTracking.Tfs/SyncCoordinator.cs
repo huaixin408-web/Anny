@@ -152,9 +152,11 @@ public sealed class SyncCoordinator
             await _store.PublishAndCompleteAsync(runId, snapshotId, completed, cancellationToken).ConfigureAwait(false);
             try
             {
-                await _store.CleanupAsync(_now(), cancellationToken).ConfigureAwait(false);
+                // Publication is already committed; maintenance cleanup must not
+                // turn a successful run into cancellation or failure.
+                await _store.CleanupAsync(_now(), CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception)
             {
                 // Maintenance cleanup is deliberately best effort after publication.
             }
