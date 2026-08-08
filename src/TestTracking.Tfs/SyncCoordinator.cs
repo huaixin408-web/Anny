@@ -124,9 +124,24 @@ public sealed class SyncCoordinator
                 .ToList();
 
             var configuredPlans = configuration.TestPlans.Select(plan => plan.PlanId).ToHashSet();
-            var aggregates = stories.Where(story => !story.IsHistorical).ToDictionary(
-                story => story.Key,
-                story => TestCaseAggregator.Aggregate(story.Key, links, allResults.Select(ToDomainResult), configuredPlans));
+            var domainResults = allResults.Select(ToDomainResult).ToArray();
+            var linksByStory = links
+                .GroupBy(link => link.StoryKey)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<StoryTestCaseLink>)group.ToArray());
+            var resultsByCase = domainResults
+                .GroupBy(result => result.TestCaseKey)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<TestCaseResult>)group.ToArray());
+            var aggregates = stories.Where(story => !story.IsHistorical).ToDictionary(story => story.Key, story =>
+            {
+                var storyLinks = linksByStory.TryGetValue(story.Key, out var scopedLinks)
+                    ? scopedLinks
+                    : [];
+                var storyResults = storyLinks
+                    .Select(link => resultsByCase.TryGetValue(link.TestCaseKey, out var scopedResults) ? scopedResults : [])
+                    .SelectMany(value => value)
+                    .ToArray();
+                return TestCaseAggregator.Aggregate(story.Key, storyLinks, storyResults, configuredPlans);
+            });
             counts["results"] = fetchedResultCount;
 
             var snapshotId = Guid.NewGuid();

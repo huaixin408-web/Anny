@@ -2,11 +2,54 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using TestTracking.Domain;
 using TestTracking.Infrastructure.Persistence;
+using TestTracking.Tfs;
 
 namespace TestTracking.SqlServerIntegrationTests;
 
 public sealed class SqlServerPersistenceIntegrationTests
 {
+    [SqlServerFact]
+    public async Task Tfs_publish_rotates_current_and_previous_snapshots()
+    {
+        await using var context = await SqlServerTestContext.CreateMigratedAsync();
+        var store = new EfSyncSnapshotStore(context);
+
+        for (var index = 0; index < 3; index++)
+        {
+            var runId = Guid.NewGuid();
+            var configVersion = Guid.NewGuid();
+            var snapshotId = Guid.NewGuid();
+            await store.StartRunAsync(new SyncRunRecord(runId, configVersion, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+            await store.StageAsync(new SyncStagingData(snapshotId, runId, configVersion, [], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+            await store.PublishAndCompleteAsync(runId, snapshotId, new SyncRunRecord(runId, configVersion, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>()));
+        }
+
+        Assert.Equal(2, await context.PublishedSnapshots.CountAsync());
+        Assert.Equal(3, await context.SyncRuns.CountAsync(value => value.Status == SyncRunStatus.Succeeded));
+    }
+
+    [SqlServerFact]
+    public async Task Sql_app_lock_contention_returns_skipped_second_lease()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("TESTTRACKING_SQLSERVER_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return;
+        }
+
+        await using var migrated = await SqlServerTestContext.CreateMigratedAsync();
+
+        var options = new DbContextOptionsBuilder<TrackingDbContext>()
+            .UseSqlServer(connectionString, sql => sql.MigrationsAssembly(typeof(TrackingDbContext).Assembly.GetName().Name))
+            .Options;
+        var provider = new SqlServerSyncLeaseProvider(new SqlContextFactory(options));
+        var configurationId = Guid.NewGuid();
+        await using var first = await provider.AcquireAsync(configurationId);
+        Assert.True(first.Acquired);
+        await using var second = await provider.AcquireAsync(configurationId);
+        Assert.False(second.Acquired);
+    }
+
     [SqlServerFact]
     public async Task Migration_applies_and_database_is_reachable()
     {
@@ -148,6 +191,18 @@ internal static class SqlServerTestContext
         await context.Database.MigrateAsync();
         return context;
     }
+}
+
+internal sealed class SqlContextFactory(DbContextOptions<TrackingDbContext> options) : IDbContextFactory<TrackingDbContext>
+{
+    public TrackingDbContext CreateDbContext() => new(
+        options,
+        new IntegrationActorAccessor(),
+        new IntegrationRequestContextAccessor(),
+        new IntegrationTimeProvider());
+
+    public Task<TrackingDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(CreateDbContext());
 }
 
 internal sealed class SqlServerFactAttribute : FactAttribute

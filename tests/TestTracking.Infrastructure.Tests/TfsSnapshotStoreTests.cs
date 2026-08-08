@@ -9,6 +9,86 @@ namespace TestTracking.Infrastructure.Tests;
 public sealed class TfsSnapshotStoreTests
 {
     [Fact]
+    public async Task Sync_snapshot_entities_are_excluded_from_audit_events()
+    {
+        await using var context = TestContextFactory.Create();
+        var store = new EfSyncSnapshotStore(context);
+        var runId = Guid.NewGuid();
+        var configVersion = Guid.NewGuid();
+        var scope = new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration");
+        var story = new TfsStory(
+            TfsStableKey.Create(scope.CollectionId, scope.ProjectId, 1),
+            "Story",
+            "Active",
+            null,
+            new Dictionary<string, object?>(),
+            [],
+            [],
+            new HashSet<Guid> { scope.ScopeId });
+
+        await store.StartRunAsync(new SyncRunRecord(runId, configVersion, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(Guid.NewGuid(), runId, configVersion, [story], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+
+        Assert.Empty(await context.QueryAuditEvents().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Malformed_persisted_snapshot_json_fails_load_explicitly()
+    {
+        await using var context = TestContextFactory.Create();
+        var runId = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        context.SyncRuns.Add(new SyncRunEntity
+        {
+            RunId = runId,
+            ConfigVersion = Guid.NewGuid(),
+            AttemptedAt = DateTimeOffset.UtcNow,
+            Status = SyncRunStatus.Succeeded,
+        });
+        context.PublishedSnapshots.Add(new PublishedSnapshotEntity
+        {
+            SnapshotId = snapshotId,
+            RunId = runId,
+            ConfigVersion = Guid.NewGuid(),
+            PublishedAt = DateTimeOffset.UtcNow,
+            IsCurrent = true,
+            IsPrevious = false,
+        });
+        context.PublishedStories.Add(new PublishedStoryEntity
+        {
+            SnapshotId = snapshotId,
+            RunId = runId,
+            CollectionId = collection,
+            ProjectId = project,
+            WorkItemId = 1,
+            FieldsJson = "1",
+            ScopeIdsJson = "[]",
+            RelationsJson = "[]",
+        });
+        await context.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<PersistenceDataException>(() => new EfSyncSnapshotStore(context).GetCurrentAsync());
+    }
+
+    [Fact]
+    public async Task Factory_backed_store_uses_isolated_context_per_operation()
+    {
+        var database = Guid.NewGuid().ToString();
+        var factory = new CountingContextFactory(database);
+        var store = new EfSyncSnapshotStore(factory);
+        var runId = Guid.NewGuid();
+        var configVersion = Guid.NewGuid();
+
+        await store.StartRunAsync(new SyncRunRecord(runId, configVersion, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(Guid.NewGuid(), runId, configVersion, [], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+        Assert.Null(await store.GetCurrentAsync());
+
+        Assert.True(factory.Created >= 3);
+    }
+
+    [Fact]
     public void Staging_keys_include_run_id_and_reference_the_run()
     {
         using var context = TestContextFactory.Create();
@@ -226,5 +306,19 @@ public sealed class TfsSnapshotStoreTests
 
             return ValueTask.FromResult(result);
         }
+    }
+
+    private sealed class CountingContextFactory(string database) : IDbContextFactory<TrackingDbContext>
+    {
+        public int Created { get; private set; }
+
+        public TrackingDbContext CreateDbContext()
+        {
+            Created++;
+            return TestContextFactory.Create(database);
+        }
+
+        public Task<TrackingDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
     }
 }

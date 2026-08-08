@@ -8,17 +8,42 @@ namespace TestTracking.Infrastructure.Persistence;
 /// <summary>EF-backed staging and publication store. Publish changes current/previous in one transaction.</summary>
 public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 {
-    private readonly TrackingDbContext _context;
+    private readonly TrackingDbContext? _context;
+    private readonly IDbContextFactory<TrackingDbContext>? _contextFactory;
 
     public EfSyncSnapshotStore(TrackingDbContext context)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
     }
 
+    public EfSyncSnapshotStore(IDbContextFactory<TrackingDbContext> contextFactory)
+    {
+        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
+    }
+
+    private async Task<ContextHandle> OpenContextAsync(CancellationToken cancellationToken)
+    {
+        if (_contextFactory is not null)
+        {
+            return new ContextHandle(await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false), ownsContext: true);
+        }
+
+        return new ContextHandle(_context!, ownsContext: false);
+    }
+
+    private sealed class ContextHandle(TrackingDbContext context, bool ownsContext) : IAsyncDisposable
+    {
+        public TrackingDbContext Context { get; } = context;
+
+        public ValueTask DisposeAsync() => ownsContext ? Context.DisposeAsync() : ValueTask.CompletedTask;
+    }
+
     public async Task StartRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        _context.SyncRuns.Add(new SyncRunEntity
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
+        context.SyncRuns.Add(new SyncRunEntity
         {
             RunId = run.RunId,
             ConfigVersion = run.ConfigVersion,
@@ -29,61 +54,66 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             Counts = JsonSerializer.Serialize(run.Counts),
             ConfiguredPlanIdsJson = "[]",
         });
-        await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task CompleteRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        var entity = await _context.SyncRuns.SingleAsync(value => value.RunId == run.RunId, cancellationToken).ConfigureAwait(false);
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
+        var entity = await context.SyncRuns.SingleAsync(value => value.RunId == run.RunId, cancellationToken).ConfigureAwait(false);
         entity.CompletedAt = run.CompletedAt;
         entity.Status = ToEntityStatus(run.Status);
         entity.SanitizedError = run.SanitizedError;
         entity.Counts = JsonSerializer.Serialize(run.Counts);
-        await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task StageAsync(SyncStagingData staging, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(staging);
-        var run = await _context.SyncRuns.SingleAsync(value => value.RunId == staging.RunId, cancellationToken).ConfigureAwait(false);
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
+        var run = await context.SyncRuns.SingleAsync(value => value.RunId == staging.RunId, cancellationToken).ConfigureAwait(false);
         if (run.Status != SyncRunStatus.Running || run.ConfigVersion != staging.ConfigVersion)
         {
             throw new InvalidOperationException("The requested staging run is not active or has a different configuration.");
         }
 
-        _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
-        _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
-        _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
-        _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        context.StagingStories.RemoveRange(context.StagingStories.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        context.StagingTestCases.RemoveRange(context.StagingTestCases.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        context.StagingStoryTestCaseLinks.RemoveRange(context.StagingStoryTestCaseLinks.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        context.StagingTestResults.RemoveRange(context.StagingTestResults.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
 
         foreach (var story in staging.Stories)
         {
-            _context.StagingStories.Add(ToStagingStory(story, staging));
+            context.StagingStories.Add(ToStagingStory(story, staging));
         }
 
         var historicalStories = staging.Stories
             .Where(value => value.IsHistorical)
             .Select(value => value.Key)
             .ToHashSet();
-        foreach (var key in staging.Links.Select(value => value.TestCaseKey).Distinct())
+        var historicalByCase = staging.Links
+            .GroupBy(value => value.TestCaseKey)
+            .ToDictionary(group => group.Key, group => group.All(value => historicalStories.Contains(value.StoryKey)));
+        foreach (var key in historicalByCase.Keys)
         {
-            _context.StagingTestCases.Add(new StagingTestCaseEntity
+            context.StagingTestCases.Add(new StagingTestCaseEntity
             {
                 SnapshotId = staging.SnapshotId,
                 RunId = staging.RunId,
                 CollectionId = key.CollectionId,
                 ProjectId = key.ProjectId,
                 WorkItemId = key.WorkItemId,
-                IsHistorical = staging.Links
-                    .Where(value => value.TestCaseKey == key)
-                    .All(value => historicalStories.Contains(value.StoryKey)),
+                IsHistorical = historicalByCase[key],
             });
         }
 
         foreach (var link in staging.Links)
         {
-            _context.StagingStoryTestCaseLinks.Add(new StagingStoryTestCaseLinkEntity
+            context.StagingStoryTestCaseLinks.Add(new StagingStoryTestCaseLinkEntity
             {
                 SnapshotId = staging.SnapshotId,
                 RunId = staging.RunId,
@@ -98,7 +128,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
         foreach (var result in staging.Results)
         {
-            _context.StagingTestResults.Add(new StagingTestResultEntity
+            context.StagingTestResults.Add(new StagingTestResultEntity
             {
                 SnapshotId = staging.SnapshotId,
                 RunId = staging.RunId,
@@ -115,16 +145,26 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         run.StageCompleted = true;
         run.StagedSnapshotId = staging.SnapshotId;
         run.ConfiguredPlanIdsJson = JsonSerializer.Serialize(staging.ConfiguredPlans);
-        await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            context.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     public async Task PublishAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken = default)
     {
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         try
         {
-            transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await PublishCoreAsync(runId, snapshotId, cancellationToken).ConfigureAwait(false);
+            transaction = await TryBeginTransactionAsync(context, cancellationToken).ConfigureAwait(false);
+            await PublishCoreAsync(context, runId, snapshotId, cancellationToken).ConfigureAwait(false);
             if (transaction is not null)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -132,7 +172,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
         catch
         {
-            await RollbackAndClearAsync(transaction).ConfigureAwait(false);
+            await RollbackAndClearAsync(context, transaction).ConfigureAwait(false);
             throw;
         }
         finally
@@ -146,17 +186,19 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
     public async Task PublishAndCompleteAsync(Guid runId, Guid snapshotId, SyncRunRecord completedRun, CancellationToken cancellationToken = default)
     {
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         try
         {
-            transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await PublishCoreAsync(runId, snapshotId, cancellationToken, saveChanges: false).ConfigureAwait(false);
-            var run = await _context.SyncRuns.SingleAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
+            transaction = await TryBeginTransactionAsync(context, cancellationToken).ConfigureAwait(false);
+            await PublishCoreAsync(context, runId, snapshotId, cancellationToken, saveChanges: false).ConfigureAwait(false);
+            var run = await context.SyncRuns.SingleAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
             run.CompletedAt = completedRun.CompletedAt;
             run.Status = ToEntityStatus(completedRun.Status);
             run.SanitizedError = completedRun.SanitizedError;
             run.Counts = JsonSerializer.Serialize(completedRun.Counts);
-            await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (transaction is not null)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -164,7 +206,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
         catch
         {
-            await RollbackAndClearAsync(transaction).ConfigureAwait(false);
+            await RollbackAndClearAsync(context, transaction).ConfigureAwait(false);
             throw;
         }
         finally
@@ -176,31 +218,31 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
     }
 
-    private async Task PublishCoreAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken, bool saveChanges = true)
+    private async Task PublishCoreAsync(TrackingDbContext context, Guid runId, Guid snapshotId, CancellationToken cancellationToken, bool saveChanges = true)
     {
-        var run = await _context.SyncRuns.SingleOrDefaultAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
+        var run = await context.SyncRuns.SingleOrDefaultAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
         if (run is null || run.Status != SyncRunStatus.Running || !run.StageCompleted || run.StagedSnapshotId != snapshotId)
         {
             throw new InvalidOperationException("The requested staging snapshot is not active.");
         }
 
-        var staging = await _context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var staging = await context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        var obsoleteSnapshots = await _context.PublishedSnapshots.Where(value => !value.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var obsoleteSnapshots = await context.PublishedSnapshots.Where(value => !value.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var obsolete in obsoleteSnapshots)
         {
-            await DeletePublishedChildrenAsync(obsolete.SnapshotId, cancellationToken).ConfigureAwait(false);
-            _context.PublishedSnapshots.Remove(obsolete);
+            await DeletePublishedChildrenAsync(context, obsolete.SnapshotId, cancellationToken).ConfigureAwait(false);
+            context.PublishedSnapshots.Remove(obsolete);
         }
 
-        var current = await _context.PublishedSnapshots.Where(value => value.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var current = await context.PublishedSnapshots.Where(value => value.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var value in current)
         {
             value.IsCurrent = false;
             value.IsPrevious = true;
         }
 
-        _context.PublishedSnapshots.Add(new PublishedSnapshotEntity
+        context.PublishedSnapshots.Add(new PublishedSnapshotEntity
         {
             SnapshotId = snapshotId,
             RunId = runId,
@@ -211,33 +253,33 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             ConfiguredPlanIdsJson = run.ConfiguredPlanIdsJson,
         });
 
-        _context.PublishedStories.AddRange(staging.Select(ClonePublishedStory));
-        var cases = await _context.StagingTestCases.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        _context.PublishedTestCases.AddRange(cases.Select(value => new PublishedTestCaseEntity
+        context.PublishedStories.AddRange(staging.Select(ClonePublishedStory));
+        var cases = await context.StagingTestCases.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        context.PublishedTestCases.AddRange(cases.Select(value => new PublishedTestCaseEntity
         {
             SnapshotId = snapshotId, RunId = runId, CollectionId = value.CollectionId, ProjectId = value.ProjectId, WorkItemId = value.WorkItemId, IsHistorical = value.IsHistorical,
         }));
-        var links = await _context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        _context.PublishedStoryTestCaseLinks.AddRange(links.Select(value => new PublishedStoryTestCaseLinkEntity
+        var links = await context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        context.PublishedStoryTestCaseLinks.AddRange(links.Select(value => new PublishedStoryTestCaseLinkEntity
         {
             SnapshotId = snapshotId, RunId = runId, StoryCollectionId = value.StoryCollectionId, StoryProjectId = value.StoryProjectId, StoryWorkItemId = value.StoryWorkItemId,
             TestCaseCollectionId = value.TestCaseCollectionId, TestCaseProjectId = value.TestCaseProjectId, TestCaseWorkItemId = value.TestCaseWorkItemId, Relation = value.Relation,
         }));
-        var results = await _context.StagingTestResults.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        _context.PublishedTestResults.AddRange(results.Select(value => new PublishedTestResultEntity
+        var results = await context.StagingTestResults.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        context.PublishedTestResults.AddRange(results.Select(value => new PublishedTestResultEntity
         {
             SnapshotId = snapshotId, RunId = runId, CollectionId = value.CollectionId, ProjectId = value.ProjectId, TestCaseId = value.TestCaseId, PlanId = value.PlanId, ResultId = value.ResultId,
             Outcome = value.Outcome, CompletedDate = value.CompletedDate,
         }));
-        _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
-        _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
-        _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
-        _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
+        context.StagingStories.RemoveRange(context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
+        context.StagingTestCases.RemoveRange(context.StagingTestCases.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
+        context.StagingStoryTestCaseLinks.RemoveRange(context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
+        context.StagingTestResults.RemoveRange(context.StagingTestResults.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
         run.StageCompleted = false;
         run.StagedSnapshotId = null;
         if (saveChanges)
         {
-            await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -247,39 +289,43 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
     public async Task CleanupAsync(DateTimeOffset now, CancellationToken cancellationToken = default)
     {
-        var endedRuns = await _context.SyncRuns.Where(value => value.Status != SyncRunStatus.Running && value.CompletedAt < now.AddHours(-24)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
+        var endedRuns = await context.SyncRuns.Where(value => value.Status != SyncRunStatus.Running && value.CompletedAt < now.AddHours(-24)).ToListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var run in endedRuns)
         {
-            _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.RunId == run.RunId));
-            _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.RunId == run.RunId));
-            _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.RunId == run.RunId));
-            _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.RunId == run.RunId));
+            context.StagingStories.RemoveRange(context.StagingStories.Where(value => value.RunId == run.RunId));
+            context.StagingTestCases.RemoveRange(context.StagingTestCases.Where(value => value.RunId == run.RunId));
+            context.StagingStoryTestCaseLinks.RemoveRange(context.StagingStoryTestCaseLinks.Where(value => value.RunId == run.RunId));
+            context.StagingTestResults.RemoveRange(context.StagingTestResults.Where(value => value.RunId == run.RunId));
         }
 
-        var referencedRuns = await _context.PublishedSnapshots.Where(value => value.IsCurrent || value.IsPrevious).Select(value => value.RunId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var oldRuns = await _context.SyncRuns.Where(value => value.AttemptedAt < now.AddDays(-180) && !referencedRuns.Contains(value.RunId)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var referencedRuns = await context.PublishedSnapshots.Where(value => value.IsCurrent || value.IsPrevious).Select(value => value.RunId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var oldRuns = await context.SyncRuns.Where(value => value.AttemptedAt < now.AddDays(-180) && !referencedRuns.Contains(value.RunId)).ToListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var run in oldRuns)
         {
-            _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.RunId == run.RunId));
-            _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.RunId == run.RunId));
-            _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.RunId == run.RunId));
-            _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.RunId == run.RunId));
+            context.StagingStories.RemoveRange(context.StagingStories.Where(value => value.RunId == run.RunId));
+            context.StagingTestCases.RemoveRange(context.StagingTestCases.Where(value => value.RunId == run.RunId));
+            context.StagingStoryTestCaseLinks.RemoveRange(context.StagingStoryTestCaseLinks.Where(value => value.RunId == run.RunId));
+            context.StagingTestResults.RemoveRange(context.StagingTestResults.Where(value => value.RunId == run.RunId));
         }
-        _context.SyncRuns.RemoveRange(oldRuns);
-        await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        context.SyncRuns.RemoveRange(oldRuns);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SyncSnapshot?> LoadSnapshotAsync(bool current, CancellationToken cancellationToken)
     {
-        var entity = await _context.PublishedSnapshots.AsNoTracking().Where(value => current ? value.IsCurrent : value.IsPrevious).OrderByDescending(value => value.PublishedAt).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        await using var handle = await OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = handle.Context;
+        var entity = await context.PublishedSnapshots.AsNoTracking().Where(value => current ? value.IsCurrent : value.IsPrevious).OrderByDescending(value => value.PublishedAt).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (entity is null)
         {
             return null;
         }
 
-        var stories = await _context.PublishedStories.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var links = await _context.PublishedStoryTestCaseLinks.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var results = await _context.PublishedTestResults.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var stories = await context.PublishedStories.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var links = await context.PublishedStoryTestCaseLinks.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var results = await context.PublishedTestResults.AsNoTracking().Where(value => value.SnapshotId == entity.SnapshotId).ToListAsync(cancellationToken).ConfigureAwait(false);
         var domainLinks = links.Select(value => new StoryTestCaseLink(
             TfsStableKey.Create(value.StoryCollectionId, value.StoryProjectId, value.StoryWorkItemId),
             TfsStableKey.Create(value.TestCaseCollectionId, value.TestCaseProjectId, value.TestCaseWorkItemId))).ToArray();
@@ -288,15 +334,29 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             Enum.TryParse<TestOutcome>(value.Outcome, out var outcome) ? outcome : TestOutcome.Unspecified, value.CompletedDate, value.TestCaseId)).ToArray();
         var domainResults = tfsResults.Select(value => new TestCaseResult(value.TestCaseKey, value.TestPlanId, value.ResultId, value.Outcome, value.CompletedDate)).ToArray();
         var configuredPlans = DeserializeIntSet(entity.ConfiguredPlanIdsJson);
+        var linksByStory = domainLinks
+            .GroupBy(link => link.StoryKey)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<StoryTestCaseLink>)group.ToArray());
+        var resultsByCase = domainResults
+            .GroupBy(result => result.TestCaseKey)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<TestCaseResult>)group.ToArray());
         var storyValues = stories.Select(value => new TfsStory(
             TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId), value.Title, value.State, value.ChangedDate,
-            DeserializeFields(value.FieldsJson), DeserializeRelations(value.RelationsJson), domainLinks.Where(link => link.StoryKey == TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId)).Select(link => link.TestCaseKey).ToArray(),
+            DeserializeFields(value.FieldsJson), DeserializeRelations(value.RelationsJson), linksByStory.TryGetValue(TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId), out var storyLinks)
+                ? storyLinks.Select(link => link.TestCaseKey).ToArray()
+                : [],
             DeserializeGuids(value.ScopeIdsJson), value.EnteredMappedCompletedAt,
             value.IterationPath is null ? null : new TfsIterationDates(value.IterationPath, value.IterationStartDate, value.IterationFinishDate),
             value.IsHistorical)).ToArray();
-        var aggregates = storyValues
-            .Where(value => !value.IsHistorical)
-            .ToDictionary(value => value.Key, value => TestCaseAggregator.Aggregate(value.Key, domainLinks, domainResults, configuredPlans));
+        var aggregates = storyValues.Where(value => !value.IsHistorical).ToDictionary(value => value.Key, value =>
+        {
+            var storyLinks = linksByStory.TryGetValue(value.Key, out var scopedLinks) ? scopedLinks : [];
+            var storyResults = storyLinks
+                .Select(link => resultsByCase.TryGetValue(link.TestCaseKey, out var scopedResults) ? scopedResults : [])
+                .SelectMany(result => result)
+                .ToArray();
+            return TestCaseAggregator.Aggregate(value.Key, storyLinks, storyResults, configuredPlans);
+        });
         return new SyncSnapshot(entity.SnapshotId, entity.RunId, entity.ConfigVersion, entity.PublishedAt, storyValues, domainLinks, tfsResults, aggregates, DeserializeIntSet(entity.ConfiguredPlanIdsJson));
     }
 
@@ -322,16 +382,30 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         IterationStartDate = value.IterationStartDate, IterationFinishDate = value.IterationFinishDate,
     };
 
-    private static IReadOnlyDictionary<string, object?> DeserializeFields(string json)
+    private static IReadOnlyDictionary<string, object?> DeserializeFields(string? json)
     {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        }
+
         try
         {
             using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new PersistenceDataException("Persisted story fields must be a JSON object.");
+            }
+
             return document.RootElement.EnumerateObject().ToDictionary(value => value.Name, value => (object?)value.Value.Clone(), StringComparer.OrdinalIgnoreCase);
         }
-        catch (JsonException)
+        catch (PersistenceDataException)
         {
-            return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            throw;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            throw new PersistenceDataException("Persisted story fields contain malformed JSON.", exception);
         }
     }
 
@@ -343,57 +417,107 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         WorkItemId = value.Target.WorkItemId,
     }));
 
-    private static IReadOnlyList<TfsWorkItemLink> DeserializeRelations(string json)
+    private static IReadOnlyList<TfsWorkItemLink> DeserializeRelations(string? json)
     {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            return document.RootElement.EnumerateArray().Select(value => new TfsWorkItemLink(
-                value.GetProperty("Relation").GetString() ?? string.Empty,
-                TfsStableKey.Create(value.GetProperty("CollectionId").GetGuid(), value.GetProperty("ProjectId").GetGuid(), value.GetProperty("WorkItemId").GetInt32()))).ToArray();
-        }
-        catch (JsonException)
+        if (string.IsNullOrWhiteSpace(json))
         {
             return [];
         }
-    }
 
-    private static IReadOnlySet<Guid> DeserializeGuids(string json)
-    {
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.EnumerateArray().Select(value => value.GetGuid()).ToHashSet();
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new PersistenceDataException("Persisted story relations must be a JSON array.");
+            }
+
+            return document.RootElement.EnumerateArray().Select(value =>
+            {
+                if (value.ValueKind != JsonValueKind.Object)
+                {
+                    throw new PersistenceDataException("Persisted story relation must be a JSON object.");
+                }
+
+                return new TfsWorkItemLink(
+                    value.GetProperty("Relation").GetString() ?? string.Empty,
+                    TfsStableKey.Create(value.GetProperty("CollectionId").GetGuid(), value.GetProperty("ProjectId").GetGuid(), value.GetProperty("WorkItemId").GetInt32()));
+            }).ToArray();
         }
-        catch (JsonException)
+        catch (PersistenceDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            throw new PersistenceDataException("Persisted story relations contain malformed JSON.", exception);
+        }
+    }
+
+    private static IReadOnlySet<Guid> DeserializeGuids(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
         {
             return new HashSet<Guid>();
         }
-    }
 
-    private static IReadOnlySet<int> DeserializeIntSet(string json)
-    {
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.EnumerateArray().Select(value => value.GetInt32()).ToHashSet();
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new PersistenceDataException("Persisted scope IDs must be a JSON array.");
+            }
+
+            return document.RootElement.EnumerateArray().Select(value => value.GetGuid()).ToHashSet();
         }
-        catch (JsonException)
+        catch (PersistenceDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+        {
+            throw new PersistenceDataException("Persisted scope IDs contain malformed JSON.", exception);
+        }
+    }
+
+    private static IReadOnlySet<int> DeserializeIntSet(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
         {
             return new HashSet<int>();
         }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new PersistenceDataException("Persisted plan IDs must be a JSON array.");
+            }
+
+            return document.RootElement.EnumerateArray().Select(value => value.GetInt32()).ToHashSet();
+        }
+        catch (PersistenceDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+        {
+            throw new PersistenceDataException("Persisted plan IDs contain malformed JSON.", exception);
+        }
     }
 
-    private async Task DeletePublishedChildrenAsync(Guid snapshotId, CancellationToken cancellationToken)
+    private async Task DeletePublishedChildrenAsync(TrackingDbContext context, Guid snapshotId, CancellationToken cancellationToken)
     {
-        _context.PublishedStories.RemoveRange(_context.PublishedStories.Where(value => value.SnapshotId == snapshotId));
-        _context.PublishedTestCases.RemoveRange(_context.PublishedTestCases.Where(value => value.SnapshotId == snapshotId));
-        _context.PublishedStoryTestCaseLinks.RemoveRange(_context.PublishedStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId));
-        _context.PublishedTestResults.RemoveRange(_context.PublishedTestResults.Where(value => value.SnapshotId == snapshotId));
+        context.PublishedStories.RemoveRange(context.PublishedStories.Where(value => value.SnapshotId == snapshotId));
+        context.PublishedTestCases.RemoveRange(context.PublishedTestCases.Where(value => value.SnapshotId == snapshotId));
+        context.PublishedStoryTestCaseLinks.RemoveRange(context.PublishedStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId));
+        context.PublishedTestResults.RemoveRange(context.PublishedTestResults.Where(value => value.SnapshotId == snapshotId));
         await Task.CompletedTask.ConfigureAwait(false);
     }
 
-    private async Task RollbackAndClearAsync(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction)
+    private static async Task RollbackAndClearAsync(TrackingDbContext context, Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction)
     {
         try
         {
@@ -404,7 +528,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
         finally
         {
-            _context.ChangeTracker.Clear();
+            context.ChangeTracker.Clear();
         }
     }
 
@@ -413,16 +537,17 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         SyncExecutionStatus.Succeeded => SyncRunStatus.Succeeded,
         SyncExecutionStatus.Failed => SyncRunStatus.Failed,
         SyncExecutionStatus.Skipped => SyncRunStatus.Skipped,
+        SyncExecutionStatus.Cancelled => SyncRunStatus.Cancelled,
         _ => SyncRunStatus.Running,
     };
 
-    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> TryBeginTransactionAsync(CancellationToken cancellationToken)
+    private static async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> TryBeginTransactionAsync(TrackingDbContext context, CancellationToken cancellationToken)
     {
-        if (_context.Database.ProviderName?.Contains("InMemory", StringComparison.OrdinalIgnoreCase) == true)
+        if (context.Database.ProviderName?.Contains("InMemory", StringComparison.OrdinalIgnoreCase) == true)
         {
             return null;
         }
 
-        return await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        return await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     }
 }

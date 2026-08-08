@@ -504,6 +504,7 @@ public sealed class TrackingDbContext : DbContext
         ChangeTracker.DetectChanges();
         var candidates = ChangeTracker.Entries()
             .Where(entry => entry.Entity is not AuditEventEntity)
+            .Where(entry => !IsSyncSnapshotEntity(entry.Entity))
             .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             .ToArray();
 
@@ -647,6 +648,11 @@ public sealed class TrackingDbContext : DbContext
 
     private static bool IsConfiguration(object entity) =>
         entity is SyncConfigurationEntity or SyncScopeEntity or TestPlanSelectionEntity or StateMappingEntity or IdentityMappingEntity;
+
+    private static bool IsSyncSnapshotEntity(object entity) =>
+        entity is SyncRunEntity or PublishedSnapshotEntity or StagingStoryEntity or PublishedStoryEntity or
+        StagingTestCaseEntity or PublishedTestCaseEntity or StagingStoryTestCaseLinkEntity or
+        PublishedStoryTestCaseLinkEntity or StagingTestResultEntity or PublishedTestResultEntity;
 
     private static string SerializeValues(EntityEntry entry, bool useOriginalValues)
     {

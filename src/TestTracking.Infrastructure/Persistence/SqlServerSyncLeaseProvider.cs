@@ -40,7 +40,7 @@ public sealed class SqlServerSyncLeaseProvider : ISyncLeaseProvider
             command.Parameters.Add(parameter);
             var raw = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             var result = Convert.ToInt32(raw, System.Globalization.CultureInfo.InvariantCulture);
-            if (result < 0)
+            if (SqlServerSyncLeaseResultMapper.Map(result, cancellationToken.IsCancellationRequested) == SqlApplockOutcome.Skipped)
             {
                 await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 await transaction.DisposeAsync().ConfigureAwait(false);
@@ -94,5 +94,26 @@ public sealed class SqlServerSyncLeaseProvider : ISyncLeaseProvider
                 }
             }
         }
+    }
+}
+
+public enum SqlApplockOutcome
+{
+    Acquired,
+    Skipped,
+}
+
+public static class SqlServerSyncLeaseResultMapper
+{
+    public static SqlApplockOutcome Map(int result, bool callerCancellation)
+    {
+        return result switch
+        {
+            >= 0 => SqlApplockOutcome.Acquired,
+            -1 => SqlApplockOutcome.Skipped,
+            -2 when callerCancellation => throw new OperationCanceledException(),
+            -2 => throw new SyncLeaseException("SQL_APPLOCK_CANCELLED"),
+            _ => throw new SyncLeaseException($"SQL_APPLOCK_{result}"),
+        };
     }
 }

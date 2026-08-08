@@ -17,6 +17,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <ProjectReference Include="../../src/TestTracking.Infrastructure/TestTracking.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/TestTracking.Tfs/TestTracking.Tfs.csproj" />
   </ItemGroup>
 
 </Project>
