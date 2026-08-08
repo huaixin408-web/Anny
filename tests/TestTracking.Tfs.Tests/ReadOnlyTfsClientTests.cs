@@ -78,9 +78,43 @@ public sealed class ReadOnlyTfsClientTests
         Assert.Equal(21, stories[0].DirectTestCaseLinks[0].WorkItemId);
         Assert.Contains(requests.Requests, request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/wiql", StringComparison.Ordinal));
         Assert.Contains(requests.Requests, request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/workitemsbatch", StringComparison.Ordinal));
+        Assert.Contains(requests.Bodies, body => body.Contains("\"$expand\":\"Relations\"", StringComparison.Ordinal));
         Assert.All(requests.Requests.Where(request => !request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/wiql", StringComparison.Ordinal) &&
                                                        !request.RequestUri.AbsolutePath.EndsWith("/_apis/wit/workitemsbatch", StringComparison.Ordinal)),
             request => Assert.Equal(HttpMethod.Get, request.Method));
+    }
+
+    [Fact]
+    public async Task Work_item_batches_are_partitioned_by_project_when_ids_overlap()
+    {
+        var collection = Guid.NewGuid();
+        var firstProject = Guid.NewGuid();
+        var secondProject = Guid.NewGuid();
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal))
+            {
+                return Json(new { workItems = new[] { new { id = 42 } } });
+            }
+            return Json(new
+            {
+                value = new[]
+                {
+                    new { id = 42, fields = new Dictionary<string, object?> { ["System.Title"] = request.RequestUri.AbsolutePath.Contains(firstProject.ToString(), StringComparison.Ordinal) ? "First" : "Second" }, relations = Array.Empty<object>() }
+                }
+            });
+        });
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        var stories = await sut.QueryStoriesAsync([
+            new TfsScope(collection, firstProject, "Area", "Iteration"),
+            new TfsScope(collection, secondProject, "Area", "Iteration"),
+        ]);
+
+        Assert.Equal(2, stories.Count);
+        Assert.Equal(new[] { firstProject, secondProject }.OrderBy(value => value), stories.Select(value => value.Key.ProjectId).OrderBy(value => value));
+        Assert.Equal(2, requests.Requests.Count(value => value.Method == HttpMethod.Post && value.RequestUri!.AbsolutePath.EndsWith("workitemsbatch", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -93,7 +127,10 @@ public sealed class ReadOnlyTfsClientTests
             if (request.RequestUri!.AbsolutePath.Contains("runs", StringComparison.Ordinal) &&
                 !request.RequestUri.AbsolutePath.Contains("results", StringComparison.Ordinal))
             {
-                return Json(new { value = new[] { new { id = 3 } }, count = 1, continuationToken = "next" });
+                var skip = request.RequestUri.Query.Contains("$skip=2", StringComparison.Ordinal) ? 2 : 0;
+                return skip == 0
+                    ? Json(new { value = new object[] { new { id = 3 }, new { id = 4 } } })
+                    : Json(new { value = new object[] { new { id = 5 } } });
             }
 
             return Json(new
@@ -106,12 +143,43 @@ public sealed class ReadOnlyTfsClientTests
             });
         });
         using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null), listPageSize: 2);
         var results = await sut.GetTestResultsAsync(new TfsTestPlanSelection(3, collection, project));
 
         Assert.Single(results);
         Assert.Equal(TestOutcome.Passed, results[0].Outcome);
-        Assert.Contains(requests.Requests, request => request.RequestUri!.Query.Contains("continuationToken=next", StringComparison.Ordinal));
+        Assert.Contains(requests.Requests, request => request.RequestUri!.Query.Contains("$skip=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Revisions_use_skip_top_pages_and_iteration_root_is_stripped()
+    {
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("revisions", StringComparison.OrdinalIgnoreCase))
+            {
+                var second = request.RequestUri.Query.Contains("$skip=2", StringComparison.Ordinal);
+                var values = second
+                    ? new[] { new { rev = 3, fields = new Dictionary<string, object?> { ["System.State"] = "Done" } } }
+                    : new[] { new { rev = 1, fields = new Dictionary<string, object?> { ["System.State"] = "New" } }, new { rev = 2, fields = new Dictionary<string, object?> { ["System.State"] = "Active" } } };
+                return Json(new { value = values });
+            }
+
+            return Json(new { path = "Iteration\\2026", attributes = new { startDate = "2026-01-01", finishDate = "2026-03-31" } });
+        });
+        using var http = new HttpClient(requests);
+        var options = new TfsConnectionOptions("https://tfs.local", "collection", "Project", null);
+        var sut = new TfsReadClient(http, options, listPageSize: 2);
+
+        var revisions = await sut.GetStoryRevisionsAsync(TfsStableKey.Create(collection, project, 7));
+        var dates = await sut.GetIterationDatesAsync(new TfsScope(collection, project, "Area", "Project\\Iteration\\2026"));
+
+        Assert.Equal(3, revisions.Count);
+        Assert.Contains(requests.Requests, request => request.RequestUri!.Query.Contains("$skip=2", StringComparison.Ordinal));
+        Assert.Equal(DateOnly.Parse("2026-01-01"), dates!.StartDate);
+        Assert.DoesNotContain(requests.Requests.Select(request => request.RequestUri!.AbsolutePath), path => path.Contains("Iterations/Project/", StringComparison.OrdinalIgnoreCase));
     }
 
     private static HttpResponseMessage Json(object value) =>
@@ -120,10 +188,15 @@ public sealed class ReadOnlyTfsClientTests
     private sealed class CapturingHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         public List<HttpRequestMessage> Requests { get; } = [];
+        public List<string> Bodies { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(request);
+            if (request.Content is not null)
+            {
+                Bodies.Add(request.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+            }
             return Task.FromResult(responder(request));
         }
     }

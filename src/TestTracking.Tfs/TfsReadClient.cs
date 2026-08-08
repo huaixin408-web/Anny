@@ -15,17 +15,24 @@ public sealed class TfsReadClient : ITfsReadClient
     private readonly ReadOnlyRequestPolicy _policy;
     private readonly TfsWiqlBuilder _wiqlBuilder;
     private readonly ConcurrentDictionary<string, Guid> _projectIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly int _listPageSize;
 
     public TfsReadClient(
         HttpClient httpClient,
         TfsConnectionOptions options,
         ReadOnlyRequestPolicy? policy = null,
-        TfsWiqlBuilder? wiqlBuilder = null)
+        TfsWiqlBuilder? wiqlBuilder = null,
+        int listPageSize = 200)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _policy = policy ?? new ReadOnlyRequestPolicy();
         _wiqlBuilder = wiqlBuilder ?? new TfsWiqlBuilder();
+        if (listPageSize is < 1 or > 200)
+        {
+            throw new ArgumentOutOfRangeException(nameof(listPageSize), "List page size must be between 1 and 200.");
+        }
+        _listPageSize = listPageSize;
         _projectIds[options.Project] = Guid.Empty;
     }
 
@@ -394,18 +401,17 @@ public sealed class TfsReadClient : ITfsReadClient
         Uri firstUri,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        const int pageSize = 200;
         var skip = 0;
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
-            var pageUri = AddQuery(AddQuery(firstUri, "$skip", skip.ToString(CultureInfo.InvariantCulture)), "$top", pageSize.ToString(CultureInfo.InvariantCulture));
+            var pageUri = AddQuery(AddQuery(firstUri, "$skip", skip.ToString(CultureInfo.InvariantCulture)), "$top", _listPageSize.ToString(CultureInfo.InvariantCulture));
             using var response = await SendGetAsync(pageUri, cancellationToken).ConfigureAwait(false);
             await EnsureSuccessAsync(response).ConfigureAwait(false);
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
             var values = ReadArray(document.RootElement);
             var fingerprint = string.Join('|', values.Select(value => value.GetRawText()));
-            if (!fingerprints.Add(fingerprint) && values.Count >= pageSize)
+            if (!fingerprints.Add(fingerprint) && values.Count >= _listPageSize)
             {
                 yield break;
             }
@@ -415,12 +421,12 @@ public sealed class TfsReadClient : ITfsReadClient
                 yield return value.Clone();
             }
 
-            if (values.Count < pageSize)
+            if (values.Count < _listPageSize)
             {
                 yield break;
             }
 
-            skip += pageSize;
+            skip += _listPageSize;
             if (skip > 1_000_000)
             {
                 yield break;
