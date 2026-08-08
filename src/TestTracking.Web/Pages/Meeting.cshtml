@@ -1,0 +1,20 @@
+@page
+@model MeetingModel
+@{ ViewData["Title"] = "周会模式"; }
+<div class="page-heading meeting-heading"><div><p class="kicker">固定 Review 流程</p><h1>周会模式</h1><p>先看整体风险，再按成员逐个确认本周、下周与阻塞事项。</p></div><a class="button secondary" asp-page="/Index">返回总览</a></div>
+<partial name="_FilterForm" model="Model" />
+<section class="meeting-risk"><div><span>活跃</span><strong>@Model.Dashboard.Metrics.Active</strong></div><div><span>本周完成</span><strong>@Model.Dashboard.Metrics.CompletedThisWeek</strong></div><div><span>阻塞</span><strong>@Model.Dashboard.Metrics.Blocked</strong></div><div><span>逾期</span><strong>@Model.Dashboard.Metrics.Overdue</strong></div></section>
+<nav class="member-jump" aria-label="成员快速跳转">@foreach (var member in Model.Dashboard.Meeting) { <a href="#member-@SafeId(member.OwnerId)">@member.OwnerName</a> }</nav>
+@if (Model.Dashboard.Meeting.Count == 0) { <section class="panel empty"><strong>暂无会议任务</strong><span>当前筛选条件下没有可 Review 的成员任务。</span></section> }
+@foreach (var member in Model.Dashboard.Meeting) {
+<section class="meeting-member" id="member-@SafeId(member.OwnerId)">
+    <header><div><h2>@member.OwnerName</h2><p>进行中 @member.InProgress.Count / 阻塞 @member.Blocked.Count / 本周完成 @member.CompletedThisWeek.Count</p></div><a class="button secondary compact" asp-page="/Tasks" asp-route-OwnerId="@member.OwnerId">编辑任务</a></header>
+    <div class="meeting-columns">
+        <partial name="_MeetingGroup" model='new MeetingGroup("进行中", member.InProgress)' />
+        <partial name="_MeetingGroup" model='new MeetingGroup("本周完成", member.CompletedThisWeek)' />
+        <partial name="_MeetingGroup" model='new MeetingGroup("下周计划", member.NextWeek)' />
+        <partial name="_MeetingGroup" model='new MeetingGroup("阻塞", member.Blocked)' />
+        <partial name="_MeetingGroup" model='new MeetingGroup("未排期", member.Unscheduled)' />
+    </div>
+</section> }
+@functions { static string SafeId(string? value) => string.IsNullOrWhiteSpace(value) ? "unassigned" : Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(value)); }

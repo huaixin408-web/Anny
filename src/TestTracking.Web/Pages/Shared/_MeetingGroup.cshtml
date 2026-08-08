@@ -1,0 +1,2 @@
+@model TestTracking.Web.Pages.MeetingGroup
+<section class="meeting-group"><h3>@Model.Title <span>@Model.Tasks.Count</span></h3>@if (Model.Tasks.Count == 0) { <p class="group-empty">无</p> } else { @foreach (var task in Model.Tasks) { <article><strong>@task.Title</strong><span>@DashboardPageModel.SourceText(task.Source) · @DashboardPageModel.DateText(task.PlannedEnd)</span>@if (!string.IsNullOrWhiteSpace(task.BlockReason)) { <em>@task.BlockReason</em> }</article> } }</section>

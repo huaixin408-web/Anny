@@ -1,0 +1,15 @@
+.sync-health {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: #eaf3fb;
+  border: 1px solid #bad6ee;
+  border-radius: var(--radius);
+}
+.sync-health div { display: flex; gap: 9px; align-items: center; }
+.sync-health span, .sync-health p { color: #465d72; }
+.sync-health p { margin: 0; }
+@media (max-width: 767px) { .sync-health { grid-template-columns: 1fr; gap: 5px; } }

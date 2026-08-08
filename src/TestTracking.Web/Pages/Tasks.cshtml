@@ -1,0 +1,25 @@
+@page
+@model TasksModel
+@{ ViewData["Title"] = "全部任务"; }
+<div class="page-heading"><div><p class="kicker">统一任务清单</p><h1>全部任务</h1><p>TFS Story 与团队补充任务在同一视图中展示，数据来源仍分别保存。</p></div><button class="button primary" type="button" data-dialog-open="create-task">新建补充任务</button></div>
+<partial name="_FilterForm" model="Model" />
+@if (!string.IsNullOrWhiteSpace(Model.Flash)) { <div class="notice success" role="status">@Model.Flash</div> }
+@if (!string.IsNullOrWhiteSpace(Model.FormError)) { <div class="notice error" role="alert">@Model.FormError</div> }
+@if (!ViewData.ModelState.IsValid) { <div class="notice error" role="alert" asp-validation-summary="All"></div> }
+<section class="panel task-table-panel">
+    <div class="section-heading"><div><h2>任务清单</h2><p>共 @Model.Tasks.TotalCount 项，当前展示 @Model.Tasks.Items.Count 项</p></div></div>
+    @if (Model.Tasks.Items.Count == 0) { <div class="empty"><strong>没有匹配任务</strong><span>清除筛选条件，或新建一条补充任务。</span></div> }
+    else { <div class="data-table task-table"><div class="data-head"><span>任务</span><span>状态 / 进度</span><span>负责人</span><span>计划</span><span>标签</span><span>操作</span></div>
+    @foreach (var task in Model.Tasks.Items) { <div class="data-row">
+        <div><strong>@task.Title</strong><small>@DashboardPageModel.SourceText(task.Source) · @(task.ProjectName ?? "未分配项目")</small></div>
+        <div><span class="status status-@task.Status?.ToString().ToLowerInvariant()">@Model.StatusText(task.Status)</span><small>@(task.Percent?.ToString() ?? "-")%</small></div>
+        <span>@(task.TestOwnerName ?? task.TestOwnerId ?? "未分配")</span>
+        <span>@DashboardPageModel.DateText(task.PlannedStart)<br />@DashboardPageModel.DateText(task.PlannedEnd)</span>
+        <span class="tag-cell">@foreach (var tag in task.Tags.Take(3)) { <i>@tag</i> }</span>
+        <div class="row-actions">@if (task.Source == TaskSource.Local) { <button type="button" class="text-button" data-edit-task data-id="@task.StableId" data-title="@task.Title" data-owner="@task.TestOwnerId" data-project="@task.ProjectId" data-status="@task.Status" data-percent="@task.Percent" data-priority="@task.Priority" data-start="@task.PlannedStart?.ToString("yyyy-MM-dd")" data-end="@task.PlannedEnd?.ToString("yyyy-MM-dd")" data-tags="@string.Join(", ", task.Tags)" data-notes="@task.Notes" data-block="@task.BlockReason" data-version="@task.RowVersion">编辑</button><form method="post" asp-page-handler="Delete" class="inline-form"><input type="hidden" name="id" value="@task.StableId" /><input type="hidden" name="rowVersion" value="@task.RowVersion" /><button class="text-button danger" type="submit" data-confirm="确认将此任务移入回收站？">删除</button></form> } else { <span class="muted">网站扩展可编辑</span> }</div>
+    </div> }
+    </div> }
+</section>
+
+<dialog id="create-task" class="task-dialog"><form method="post" asp-page-handler="Create"><header><h2>新建补充任务</h2><button type="button" class="icon-button" data-dialog-close aria-label="关闭">×</button></header><partial name="_TaskForm" model='new TaskFormView("Create", Model.Create, false)' /><footer><button type="button" class="button secondary" data-dialog-close>取消</button><button type="submit" class="button primary" data-busy-text="正在创建">创建任务</button></footer></form></dialog>
+<dialog id="edit-task" class="task-dialog"><form method="post" asp-page-handler="Update"><header><h2>编辑补充任务</h2><button type="button" class="icon-button" data-dialog-close aria-label="关闭">×</button></header><partial name="_TaskForm" model='new TaskFormView("Edit", Model.Edit, true)' /><footer><button type="button" class="button secondary" data-dialog-close>取消</button><button type="submit" class="button primary" data-busy-text="正在保存">保存更改</button></footer></form></dialog>

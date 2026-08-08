@@ -58,7 +58,11 @@ builder.Services.AddAuthorization(options =>
 });
 builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
 builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-builder.Services.AddRazorPages();
+builder.Services.AddRazorPages(options =>
+{
+    options.Conventions.AuthorizeFolder("/", AuthorizationPolicies.Member);
+    options.Conventions.AuthorizeFolder("/Admin", AuthorizationPolicies.Admin);
+});
 
 if (useInMemoryDemo)
 {

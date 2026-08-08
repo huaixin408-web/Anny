@@ -1,0 +1,30 @@
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService AuthorizationService
+@{ var canAdmin = (await AuthorizationService.AuthorizeAsync(User, null, TestTracking.Web.AuthorizationPolicies.Admin)).Succeeded; }
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] - TestTrack</title>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/sync-health.css" asp-append-version="true" />
+</head>
+<body>
+    <a class="skip-link" href="#main">跳到主要内容</a>
+    <header class="app-header">
+        <a class="brand" asp-page="/Index" aria-label="TestTrack 首页">
+            <span class="brand-mark">T</span><span>TestTrack</span>
+        </a>
+        <nav aria-label="主导航">
+            <a asp-page="/Index">团队总览</a>
+            <a asp-page="/Meeting">周会模式</a>
+            <a asp-page="/Tasks">全部任务</a>
+            @if (canAdmin) { <a asp-page="/Admin/Index">管理</a> }
+        </nav>
+        <div class="identity" title="当前登录用户">@User.Identity?.Name</div>
+    </header>
+    <main id="main" class="page-shell">@RenderBody()</main>
+    <script src="~/js/site.js" asp-append-version="true"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>

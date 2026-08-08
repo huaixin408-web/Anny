@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TestTracking.Application.Queries;
 using TestTracking.Web;
 using TestTracking.Web.Controllers;
@@ -231,6 +232,101 @@ public sealed class ApiContractTests
 
         var stale = await PutWithCsrfAsync(client, uri, new { rowVersion, tags = new[] { "stale" } }, token);
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+    }
+
+    [Fact]
+    public async Task Razor_dashboard_renders_metrics_filters_and_empty_state()
+    {
+        using var factory = new ApiFactory();
+        factory.Store.Replace([]);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
+
+        var response = await client.GetAsync("/?Source=Local&Tag=smoke");
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("团队总览", html);
+        Assert.Contains("核心指标", html);
+        Assert.Contains("当前没有风险项", html);
+        Assert.Contains("name=\"Source\"", html);
+        Assert.Contains("name=\"Tag\"", html);
+    }
+
+    [Fact]
+    public async Task Razor_meeting_and_tasks_render_the_review_workflow()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+        factory.Store.Replace([new UnifiedTaskRow
+        {
+            Source = TaskSource.Local, StableId = Guid.NewGuid().ToString("D"), Title = "回归支付流程",
+            ProjectId = Guid.NewGuid(), ProjectName = "支付平台",
+            TestOwnerId = "u1", TestOwnerName = "王敏", Status = TestTracking.Domain.WorkStatus.InProgress,
+            PercentComplete = 40, RowVersion = [1],
+        }]);
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
+
+        var direct = await factory.Services.GetRequiredService<IUnifiedTaskQuery>().GetDashboardAsync();
+        Assert.Single(direct.Meeting);
+
+        var meeting = WebUtility.HtmlDecode(await client.GetStringAsync("/Meeting"));
+        var tasks = WebUtility.HtmlDecode(await client.GetStringAsync("/Tasks"));
+
+        Assert.Contains("固定 Review 流程", meeting);
+        Assert.Contains("回归支付流程", meeting);
+        Assert.Contains("下周计划", meeting);
+        Assert.Contains("新建补充任务", tasks);
+        Assert.Contains("回归支付流程", tasks);
+        Assert.Contains("__RequestVerificationToken", tasks);
+        Assert.Equal(2, Regex.Matches(tasks, "selected=\"selected\"").Count);
+    }
+
+    [Fact]
+    public async Task Razor_pages_require_member_and_admin_page_requires_both_groups()
+    {
+        using var factory = new ApiFactory();
+        using var anonymous = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/Meeting")).StatusCode);
+
+        using var member = factory.CreateClient();
+        member.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        member.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/Admin")).StatusCode);
+
+        using var admin = factory.CreateClient();
+        admin.DefaultRequestHeaders.Add("X-Test-User", "admin-1");
+        admin.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access,TestTracking.Admin");
+        var response = await admin.GetAsync("/Admin");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("尚未配置 TFS 同步运行器", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Razor_create_form_accepts_antiforgery_and_valid_input()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
+        var page = await client.GetStringAsync("/Tasks");
+        var token = Regex.Match(page, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+        Assert.NotEmpty(token);
+
+        var response = await client.PostAsync("/Tasks?handler=Create", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = WebUtility.HtmlDecode(token),
+            ["Create.Title"] = "新增登录回归",
+            ["Create.OwnerId"] = "u1",
+            ["Create.Status"] = "NotStarted",
+            ["Create.Percent"] = "0",
+        }));
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("补充任务已创建", html);
     }
 
     private static async Task<string> GetCsrfTokenAsync(HttpClient client)

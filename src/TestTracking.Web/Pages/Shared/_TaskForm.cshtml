@@ -1,0 +1,18 @@
+@model TestTracking.Web.Pages.TaskFormView
+@{ var p = Model.Prefix; var v = Model.Value; }
+<div class="form-grid">
+    @if (Model.IsEdit) { <input type="hidden" name="@(p + ".Id")" value="@v.Id" data-field="id" /><input type="hidden" name="@(p + ".RowVersion")" value="@v.RowVersion" data-field="version" /> }
+    <label class="wide">标题<input name="@(p + ".Title")" value="@v.Title" maxlength="200" required data-field="title" /><span>最多 200 字</span></label>
+    <label>测试负责人<input name="@(p + ".OwnerId")" value="@v.OwnerId" maxlength="200" required data-field="owner" /></label>
+    <label>项目 ID<input name="@(p + ".ProjectId")" value="@v.ProjectId" inputmode="text" data-field="project" /><span>独立任务可留空</span></label>
+    <label>状态<select name="@(p + ".Status")" data-field="status">@foreach (var status in Enum.GetValues<WorkStatus>()) { <option value="@status" selected="@(status == v.Status ? "selected" : null)">@StatusText(status)</option> }</select></label>
+    <label>完成百分比<input name="@(p + ".Percent")" value="@v.Percent" type="number" min="0" max="100" data-field="percent" /></label>
+    <label>优先级<input name="@(p + ".Priority")" value="@v.Priority" type="number" data-field="priority" /></label>
+    <label>计划开始<input name="@(p + ".PlannedStart")" value="@v.PlannedStart?.ToString("yyyy-MM-dd")" type="date" data-field="start" /></label>
+    <label>计划结束<input name="@(p + ".PlannedEnd")" value="@v.PlannedEnd?.ToString("yyyy-MM-dd")" type="date" data-field="end" /></label>
+    <label class="wide">标签<input name="@(p + ".Tags")" value="@v.Tags" maxlength="1000" placeholder="冒烟, 回归" data-field="tags" /><span>逗号分隔，最多 20 个</span></label>
+    <label class="wide">阻塞原因<textarea name="@(p + ".BlockReason")" maxlength="2000" rows="2" data-field="block">@v.BlockReason</textarea></label>
+    @if (Model.IsEdit) { <label class="check wide"><input name="@(p + ".ReuseBlockReason")" type="checkbox" value="true" />进入阻塞时确认复用上一原因</label> }
+    <label class="wide">备注<textarea name="@(p + ".Notes")" maxlength="2000" rows="3" data-field="notes">@v.Notes</textarea></label>
+</div>
+@functions { static string StatusText(WorkStatus status) => status switch { WorkStatus.NotStarted => "待开始", WorkStatus.InProgress => "进行中", WorkStatus.Blocked => "阻塞", WorkStatus.Completed => "已完成", WorkStatus.Cancelled => "已取消", _ => status.ToString() }; }

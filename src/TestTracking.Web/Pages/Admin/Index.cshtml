@@ -1,0 +1,9 @@
+@page
+@model TestTracking.Web.Pages.Admin.IndexModel
+@{ ViewData["Title"] = "系统管理"; }
+<div class="page-heading"><div><p class="kicker">管理员</p><h1>系统管理</h1><p>同步范围、Test Plan、状态映射与成员身份将在部署配置完成后由此维护。</p></div></div>
+<div class="admin-grid">
+    <section class="panel"><div class="section-heading"><div><h2>同步状态</h2><p>每日 02:00 Asia/Shanghai</p></div><span class="status neutral">待接入</span></div><div class="empty compact-empty"><strong>尚未配置 TFS 同步运行器</strong><span>当前页面不创建模拟记录。完成服务账号、范围和 Test Plan 配置后显示真实运行状态。</span></div></section>
+    <section class="panel"><div class="section-heading"><div><h2>配置检查清单</h2><p>启用同步前必须全部通过</p></div></div><ul class="check-list"><li>部署秘密存储中的只读 TFS 凭据</li><li>Project、Area、Iteration 范围能力探测</li><li>Test Plan 与结果读取权限</li><li>TFS State 到网站状态的显式映射</li><li>AD 访问组与管理员组</li></ul></section>
+</div>
+<section class="panel"><div class="section-heading"><div><h2>同步记录</h2><p>保留 180 天摘要，失败继续展示上一成功快照</p></div></div><div class="empty"><strong>暂无同步记录</strong><span>管理接口与定时运行器将在部署阶段接入。本页不会提供无效的重试按钮。</span></div></section>
