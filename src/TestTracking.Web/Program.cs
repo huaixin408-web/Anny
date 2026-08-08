@@ -68,7 +68,8 @@ builder.Services.AddRazorPages(options =>
 
 if (useInMemoryDemo)
 {
-    builder.Services.AddSingleton<InMemoryUnifiedTaskReadStore>();
+    builder.Services.AddSingleton(_ => new InMemoryUnifiedTaskReadStore(
+        builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("UseDemoData") ? DemoData.Create() : []));
     builder.Services.AddSingleton<IUnifiedTaskReadStore>(services => services.GetRequiredService<InMemoryUnifiedTaskReadStore>());
     builder.Services.AddSingleton<InMemoryLocalTaskAggregateStore>();
     builder.Services.AddSingleton<ILocalTaskAggregateStore>(services => services.GetRequiredService<InMemoryLocalTaskAggregateStore>());

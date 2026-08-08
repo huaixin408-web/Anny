@@ -8,4 +8,4 @@ obj/
 appsettings.Development.json
 TestResults/
 coverage/
-
+.DS_Store

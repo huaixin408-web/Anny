@@ -12,6 +12,7 @@ namespace TestTracking.Web.Authentication;
 public sealed class HeaderAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     private readonly IHostEnvironment _environment;
+    private readonly IConfiguration _configuration;
 
 #pragma warning disable CS0618 // ASP.NET Core 8 retains this constructor for custom handlers.
     public HeaderAuthenticationHandler(
@@ -19,10 +20,12 @@ public sealed class HeaderAuthenticationHandler : AuthenticationHandler<Authenti
         ILoggerFactory logger,
         UrlEncoder encoder,
         ISystemClock clock,
-        IHostEnvironment environment)
+        IHostEnvironment environment,
+        IConfiguration configuration)
         : base(options, logger, encoder, clock)
     {
         _environment = environment;
+        _configuration = configuration;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -33,6 +36,13 @@ public sealed class HeaderAuthenticationHandler : AuthenticationHandler<Authenti
         }
 
         var userId = Request.Headers["X-Test-User"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(userId) && _environment.IsDevelopment() &&
+            _configuration.GetValue<bool>("DemoAuthentication:AutoSignIn"))
+        {
+            userId = "demo-admin";
+            Request.Headers["X-Test-DisplayName"] = "演示管理员";
+            Request.Headers["X-Test-Role"] = "TestTracking.Access,TestTracking.Admin";
+        }
         if (string.IsNullOrWhiteSpace(userId))
         {
             return Task.FromResult(AuthenticateResult.NoResult());
