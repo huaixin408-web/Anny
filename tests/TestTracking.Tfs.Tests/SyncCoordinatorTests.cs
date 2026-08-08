@@ -38,6 +38,24 @@ public sealed class SyncCoordinatorTests
         Assert.Equal(first.SnapshotId, (await store.GetPreviousAsync())!.SnapshotId);
     }
 
+    [Fact]
+    public async Task Stories_missing_from_scope_are_historical_until_they_reappear()
+    {
+        var store = new InMemorySyncSnapshotStore();
+        var client = new HistoryReadClient();
+        var coordinator = new SyncCoordinator(client, new InMemorySyncLeaseProvider(), store);
+        var configuration = Configuration();
+
+        await coordinator.RunAsync(configuration);
+        await coordinator.RunAsync(configuration);
+        var historical = Assert.Single((await store.GetCurrentAsync())!.Stories);
+        Assert.True(historical.IsHistorical);
+
+        await coordinator.RunAsync(configuration);
+        var active = Assert.Single((await store.GetCurrentAsync())!.Stories);
+        Assert.False(active.IsHistorical);
+    }
+
     private static TfsSyncConfiguration Configuration() => new(
         Guid.NewGuid(),
         [new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")],
@@ -53,6 +71,37 @@ public sealed class SyncCoordinatorTests
             var scope = scopes.Single();
             return Task.FromResult<IReadOnlyList<TfsStory>>([new TfsStory(TfsStableKey.Create(scope.CollectionId, scope.ProjectId, 1), "Story", "Active", DateTimeOffset.UtcNow, new Dictionary<string, object?>(), [], [], new HashSet<Guid> { scope.ScopeId })]);
         }
+        public Task<IReadOnlyList<TfsStoryRevision>> GetStoryRevisions(TfsStableKey storyKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsStoryRevision>>([]);
+        public Task<IReadOnlyList<TfsWorkItemLink>> GetLinkedTestCases(IReadOnlyCollection<TfsStableKey> storyKeys, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsWorkItemLink>>([]);
+        public Task<IReadOnlyList<TfsTestResult>> GetTestResults(TfsTestPlanSelection plan, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsTestResult>>([]);
+        public Task<TfsIterationDates?> GetIterationDates(TfsScope scope, CancellationToken cancellationToken = default) => Task.FromResult<TfsIterationDates?>(null);
+    }
+
+    private sealed class HistoryReadClient : ITfsReadClient
+    {
+        private int _queries;
+
+        public Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) => Task.FromResult(new TfsCapabilities(true, "2022", true, true, true, true, []));
+
+        public Task<IReadOnlyList<TfsStory>> QueryStories(IReadOnlyCollection<TfsScope> scopes, CancellationToken cancellationToken = default)
+        {
+            var scope = scopes.Single();
+            if (Interlocked.Increment(ref _queries) == 2)
+            {
+                return Task.FromResult<IReadOnlyList<TfsStory>>([]);
+            }
+
+            return Task.FromResult<IReadOnlyList<TfsStory>>([new TfsStory(
+                TfsStableKey.Create(scope.CollectionId, scope.ProjectId, 1),
+                "Story",
+                "Active",
+                DateTimeOffset.UtcNow,
+                new Dictionary<string, object?>(),
+                [],
+                [],
+                new HashSet<Guid> { scope.ScopeId })]);
+        }
+
         public Task<IReadOnlyList<TfsStoryRevision>> GetStoryRevisions(TfsStableKey storyKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsStoryRevision>>([]);
         public Task<IReadOnlyList<TfsWorkItemLink>> GetLinkedTestCases(IReadOnlyCollection<TfsStableKey> storyKeys, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsWorkItemLink>>([]);
         public Task<IReadOnlyList<TfsTestResult>> GetTestResults(TfsTestPlanSelection plan, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsTestResult>>([]);

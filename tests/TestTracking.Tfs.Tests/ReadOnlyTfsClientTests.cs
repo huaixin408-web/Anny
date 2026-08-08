@@ -20,6 +20,87 @@ public sealed class ReadOnlyTfsClientTests
     }
 
     [Fact]
+    public async Task Probe_reads_connection_data_from_collection_root()
+    {
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/_apis/connectionData", StringComparison.Ordinal))
+            {
+                return Json(new { serverVersion = "Azure DevOps Server 2022" });
+            }
+
+            return Json(new { value = Array.Empty<object>() });
+        });
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+
+        await sut.ProbeCapabilities();
+
+        var connection = Assert.Single(requests.Requests.Where(request => request.RequestUri!.AbsolutePath.EndsWith("connectionData", StringComparison.Ordinal)));
+        Assert.Equal("/collection/_apis/connectionData", connection.RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task Repeated_wiql_continuation_token_stops_with_protocol_error()
+    {
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var requests = new CapturingHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal)
+            ? Json(new { workItems = Array.Empty<object>(), continuationToken = "repeat" })
+            : Json(new { value = Array.Empty<object>() }));
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.QueryStoriesAsync([new TfsScope(collection, project, "Area", "Iteration")]));
+
+        Assert.Equal(2, requests.Requests.Count(request => request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Probe_configuration_checks_each_scope_project_and_plan()
+    {
+        var collection = Guid.NewGuid();
+        var firstProject = Guid.NewGuid();
+        var secondProject = Guid.NewGuid();
+        var firstPlan = new TfsTestPlanSelection(1, collection, firstProject);
+        var secondPlan = new TfsTestPlanSelection(2, collection, firstProject);
+        var scopes = new[]
+        {
+            new TfsScope(collection, firstProject, "Area", "Iteration"),
+            new TfsScope(collection, secondProject, "Area", "Iteration"),
+        };
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/_apis/connectionData", StringComparison.Ordinal))
+            {
+                return Json(new { serverVersion = "Azure DevOps Server 2022" });
+            }
+
+            if (request.RequestUri.AbsolutePath.Contains($"/{secondProject}/_apis/wit/workitems/1", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith("/_apis/test/plans/2", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            return Json(new { value = Array.Empty<object>() });
+        });
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+        var configuration = new TfsSyncConfiguration(Guid.NewGuid(), scopes, [firstPlan, secondPlan]);
+
+        var capabilities = await sut.ProbeCapabilities(configuration);
+
+        Assert.False(capabilities.IsSupported);
+        Assert.Contains($"scope:{secondProject:N}:work-items", capabilities.MissingItems);
+        Assert.Contains("plan:2:test-plans", capabilities.MissingItems);
+        Assert.All(capabilities.MissingItems, item => Assert.DoesNotContain("?", item, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Builds_scope_query_with_and_inside_scope_and_or_between_scopes()
     {
         var builder = new TfsWiqlBuilder();

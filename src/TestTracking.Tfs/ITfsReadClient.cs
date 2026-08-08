@@ -6,6 +6,9 @@ namespace TestTracking.Tfs;
 public interface ITfsReadClient
 {
     Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default);
+    Task<TfsCapabilities> ProbeCapabilities(
+        TfsSyncConfiguration configuration,
+        CancellationToken cancellationToken = default) => ProbeCapabilities(cancellationToken);
     Task<IReadOnlyList<TfsStory>> QueryStories(
         IReadOnlyCollection<TfsScope> scopes,
         CancellationToken cancellationToken = default);
@@ -24,6 +27,11 @@ public interface ITfsReadClient
 
     Task<TfsCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default) =>
         ProbeCapabilities(cancellationToken);
+
+    Task<TfsCapabilities> ProbeCapabilitiesAsync(
+        TfsSyncConfiguration configuration,
+        CancellationToken cancellationToken = default) =>
+        ProbeCapabilities(configuration, cancellationToken);
 
     Task<IReadOnlyList<TfsStory>> QueryStoriesAsync(
         IReadOnlyCollection<TfsScope> scopes,

@@ -36,6 +36,7 @@ public sealed class TfsReadClient : ITfsReadClient
     }
 
     public Task<TfsCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default) => ProbeCapabilities(cancellationToken);
+    public Task<TfsCapabilities> ProbeCapabilitiesAsync(TfsSyncConfiguration configuration, CancellationToken cancellationToken = default) => ProbeCapabilities(configuration, cancellationToken);
     public Task<IReadOnlyList<TfsStory>> QueryStoriesAsync(IReadOnlyCollection<TfsScope> scopes, CancellationToken cancellationToken = default) => QueryStories(scopes, cancellationToken);
     public Task<IReadOnlyList<TfsStoryRevision>> GetStoryRevisionsAsync(TfsStableKey storyKey, CancellationToken cancellationToken = default) => GetStoryRevisions(storyKey, cancellationToken);
     public Task<IReadOnlyList<TfsWorkItemLink>> GetLinkedTestCasesAsync(IReadOnlyCollection<TfsStableKey> storyKeys, CancellationToken cancellationToken = default) => GetLinkedTestCases(storyKeys, cancellationToken);
@@ -64,7 +65,7 @@ public sealed class TfsReadClient : ITfsReadClient
         try
         {
             using var connection = await SendGetAsync(
-                Relative("_apis/connectionData?connectOptions=none&lastChangeId=-1&lastChangeId64=-1"),
+                CollectionRelative("_apis/connectionData?connectOptions=none&lastChangeId=-1&lastChangeId64=-1"),
                 cancellationToken).ConfigureAwait(false);
             if (connection.IsSuccessStatusCode)
             {
@@ -130,6 +131,118 @@ public sealed class TfsReadClient : ITfsReadClient
         {
             return TfsCapabilities.Unsupported("CAPABILITY_PROBE_FAILED", ["probe"]);
         }
+    }
+
+    public async Task<TfsCapabilities> ProbeCapabilities(
+        TfsSyncConfiguration configuration,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var missing = new List<string>();
+        string? serverVersion = null;
+
+        try
+        {
+            using var connection = await SendGetAsync(
+                CollectionRelative("_apis/connectionData?connectOptions=none&lastChangeId=-1&lastChangeId64=-1"),
+                cancellationToken).ConfigureAwait(false);
+            if (connection.IsSuccessStatusCode)
+            {
+                serverVersion = GetHeader(connection, "X-TFS-ProductVersion") ??
+                                GetHeader(connection, "X-VSS-ServerVersion");
+                if (string.IsNullOrWhiteSpace(serverVersion))
+                {
+                    using var document = await ReadJsonAsync(connection, cancellationToken).ConfigureAwait(false);
+                    serverVersion = TryGetString(document.RootElement, "serverVersion");
+                }
+            }
+            else
+            {
+                missing.Add("connectionData");
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException || exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            missing.Add("connectionData");
+        }
+
+        if (!IsSupportedServerVersion(serverVersion))
+        {
+            missing.Add("server-version");
+        }
+
+        var workItemsAvailable = true;
+        foreach (var scope in configuration.Scopes
+                     .GroupBy(value => (value.CollectionId, value.ProjectId))
+                     .Select(group => group.First()))
+        {
+            var scopePrefix = $"scope:{scope.ProjectId:N}";
+            workItemsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Get,
+                Relative($"_apis/wit/workitems/1?api-version={_options.ApiVersion}", scope.ProjectId),
+                null,
+                $"{scopePrefix}:work-items",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+            workItemsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Post,
+                Relative($"_apis/wit/wiql?api-version={_options.ApiVersion}", scope.ProjectId),
+                new { query = "SELECT [System.Id] FROM WorkItems WHERE [System.Id] = 0" },
+                $"{scopePrefix}:wiql",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+            workItemsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Post,
+                Relative($"_apis/wit/workitemsbatch?api-version={_options.ApiVersion}", scope.ProjectId),
+                new Dictionary<string, object?> { ["ids"] = new[] { 1 }, ["$expand"] = "Relations" },
+                $"{scopePrefix}:work-items-batch",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+            workItemsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Get,
+                Relative($"_apis/wit/classificationnodes/Iterations?api-version={_options.ApiVersion}", scope.ProjectId),
+                null,
+                $"{scopePrefix}:iterations",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var plansAvailable = true;
+        var runsAvailable = true;
+        foreach (var plan in configuration.TestPlans.Distinct())
+        {
+            var planPrefix = $"plan:{plan.PlanId}";
+            plansAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Get,
+                Relative($"_apis/test/plans/{plan.PlanId}?api-version={_options.ApiVersion}", plan.ProjectId),
+                null,
+                $"{planPrefix}:test-plans",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+            runsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Get,
+                Relative($"_apis/test/runs?planId={plan.PlanId}&$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
+                null,
+                $"{planPrefix}:test-runs",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+            runsAvailable &= await ProbeEndpointAsync(
+                HttpMethod.Get,
+                Relative($"_apis/test/runs/0/results?planId={plan.PlanId}&$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
+                null,
+                $"{planPrefix}:test-results",
+                missing,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return new TfsCapabilities(
+            missing.Count == 0,
+            SanitizeVersion(serverVersion),
+            workItemsAvailable,
+            plansAvailable,
+            runsAvailable,
+            true,
+            missing);
     }
 
     public async Task<IReadOnlyList<TfsStory>> QueryStories(
@@ -333,8 +446,15 @@ public sealed class TfsReadClient : ITfsReadClient
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string? continuation = null;
-        do
+        var seenTokens = new HashSet<string>(StringComparer.Ordinal);
+        var pageCount = 0;
+        while (true)
         {
+            if (++pageCount > 1000)
+            {
+                throw new InvalidOperationException("WIQL continuation exceeded the maximum page count.");
+            }
+
             var suffix = continuation is null ? string.Empty : "&continuationToken=" + Uri.EscapeDataString(continuation);
             var uri = Relative("_apis/wit/wiql?api-version=" + _options.ApiVersion + suffix, project.ProjectId);
             using var response = await SendPostJsonAsync(uri, new { query }, cancellationToken).ConfigureAwait(false);
@@ -354,8 +474,16 @@ public sealed class TfsReadClient : ITfsReadClient
 
             continuation = GetString(document.RootElement, "continuationToken") ??
                            GetHeader(response, "x-ms-continuationtoken");
+            if (string.IsNullOrWhiteSpace(continuation))
+            {
+                yield break;
+            }
+
+            if (!seenTokens.Add(continuation))
+            {
+                throw new InvalidOperationException("WIQL continuation token repeated.");
+            }
         }
-        while (!string.IsNullOrWhiteSpace(continuation));
     }
 
     private async Task<IReadOnlyList<RawWorkItem>> ReadWorkItemsBatchAsync(
@@ -470,6 +598,35 @@ public sealed class TfsReadClient : ITfsReadClient
 
     private Task<HttpResponseMessage> SendPostJsonAsync(Uri uri, object payload, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Post, uri, JsonContent.Create(payload), cancellationToken);
+
+    private async Task<bool> ProbeEndpointAsync(
+        HttpMethod method,
+        Uri uri,
+        object? payload,
+        string missingKey,
+        ICollection<string> missing,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = method == HttpMethod.Get
+                ? await SendGetAsync(uri, cancellationToken).ConfigureAwait(false)
+                : await SendPostJsonAsync(uri, payload ?? new { }, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                return true;
+            }
+        }
+        catch (HttpRequestException)
+        {
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        missing.Add(missingKey);
+        return false;
+    }
 
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,

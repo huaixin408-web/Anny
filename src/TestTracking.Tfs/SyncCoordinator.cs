@@ -51,12 +51,13 @@ public sealed class SyncCoordinator
                 return new SyncRunResult(runId, SyncExecutionStatus.Skipped, configuration.ConfigVersion, null, null, counts);
             }
 
-            var capabilities = await _client.ProbeCapabilities(cancellationToken).ConfigureAwait(false);
+            var capabilities = await _client.ProbeCapabilities(configuration, cancellationToken).ConfigureAwait(false);
             if (!capabilities.IsSupported)
             {
                 throw new SyncStageException("CAPABILITIES");
             }
 
+            var previousSnapshot = await _store.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
             var queriedStories = await _client.QueryStories(configuration.Scopes, cancellationToken).ConfigureAwait(false);
             var iterationDates = new Dictionary<Guid, TfsIterationDates?>();
             foreach (var scope in configuration.Scopes)
@@ -75,12 +76,29 @@ public sealed class SyncCoordinator
                         .FirstOrDefault(value => value is not null),
                 });
             }
-            counts["stories"] = stories.Count;
-            var links = stories
+
+            stories = stories.Select(story => story with { IsHistorical = false }).ToList();
+            var activeKeys = stories.Select(story => story.Key).ToHashSet();
+            var historicalStories = previousSnapshot?.Stories
+                .Where(story => !activeKeys.Contains(story.Key))
+                .Select(story => story with { IsHistorical = true })
+                .ToArray() ?? [];
+            stories.AddRange(historicalStories);
+            var historicalKeys = historicalStories.Select(story => story.Key).ToHashSet();
+
+            var activeLinks = stories
+                .Where(story => !story.IsHistorical)
                 .SelectMany(story => story.DirectTestCaseLinks.Select(testCase => new StoryTestCaseLink(story.Key, testCase)))
+                .ToArray();
+            var historicalLinks = previousSnapshot?.Links
+                .Where(link => historicalKeys.Contains(link.StoryKey))
+                .ToArray() ?? [];
+            var links = activeLinks
+                .Concat(historicalLinks)
                 .Distinct()
                 .ToArray();
-            counts["testCases"] = links.Select(link => link.TestCaseKey).Distinct().Count();
+            counts["stories"] = stories.Count(story => !story.IsHistorical);
+            counts["testCases"] = activeLinks.Select(link => link.TestCaseKey).Distinct().Count();
 
             var allResults = new List<TfsTestResult>();
             foreach (var plan in configuration.TestPlans.Distinct())
@@ -88,11 +106,18 @@ public sealed class SyncCoordinator
                 allResults.AddRange(await _client.GetTestResults(plan, cancellationToken).ConfigureAwait(false));
             }
 
+            var fetchedResultCount = allResults.Count;
+            var historicalTestCases = historicalLinks.Select(link => link.TestCaseKey).ToHashSet();
+            if (previousSnapshot is not null && historicalTestCases.Count > 0)
+            {
+                allResults.AddRange(previousSnapshot.Results.Where(result => historicalTestCases.Contains(result.TestCaseKey)));
+            }
+
             var configuredPlans = configuration.TestPlans.Select(plan => plan.PlanId).ToHashSet();
-            var aggregates = stories.ToDictionary(
+            var aggregates = stories.Where(story => !story.IsHistorical).ToDictionary(
                 story => story.Key,
                 story => TestCaseAggregator.Aggregate(story.Key, links, allResults.Select(ToDomainResult), configuredPlans));
-            counts["results"] = allResults.Count;
+            counts["results"] = fetchedResultCount;
 
             var snapshotId = Guid.NewGuid();
             var staging = new SyncStagingData(snapshotId, runId, configuration.ConfigVersion, stories, links, allResults, aggregates,

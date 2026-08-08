@@ -89,7 +89,8 @@ public sealed record TfsStory(
     IReadOnlyList<TfsStableKey> DirectTestCaseLinks,
     IReadOnlySet<Guid> ScopeIds,
     DateTimeOffset? EnteredMappedCompletedAt = null,
-    TfsIterationDates? IterationDates = null);
+    TfsIterationDates? IterationDates = null,
+    bool IsHistorical = false);
 
 public sealed record TfsStoryRevision(
     int Revision,

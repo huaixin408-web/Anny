@@ -117,6 +117,30 @@ public sealed class TfsSnapshotStoreTests
         Assert.Single(loaded.Links);
     }
 
+    [Fact]
+    public async Task Stage_does_not_delete_another_run_with_the_same_snapshot_id()
+    {
+        await using var context = TestContextFactory.Create();
+        var store = new EfSyncSnapshotStore(context);
+        var collection = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        var firstRun = Guid.NewGuid();
+        var secondRun = Guid.NewGuid();
+        var firstConfig = Guid.NewGuid();
+        var secondConfig = Guid.NewGuid();
+        var firstStory = new TfsStory(TfsStableKey.Create(collection, Guid.NewGuid(), 1), "First", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
+        var secondStory = new TfsStory(TfsStableKey.Create(collection, Guid.NewGuid(), 2), "Second", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
+
+        await store.StartRunAsync(new SyncRunRecord(firstRun, firstConfig, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(snapshotId, firstRun, firstConfig, [firstStory], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+        await store.StartRunAsync(new SyncRunRecord(secondRun, secondConfig, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(snapshotId, secondRun, secondConfig, [secondStory], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+
+        Assert.Equal(2, context.StagingStories.Count());
+        Assert.Contains(context.StagingStories, value => value.RunId == firstRun);
+        Assert.Contains(context.StagingStories, value => value.RunId == secondRun);
+    }
+
     private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor
     {
         private int _remaining = 1;

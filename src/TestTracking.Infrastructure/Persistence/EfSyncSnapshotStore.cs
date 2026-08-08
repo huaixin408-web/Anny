@@ -52,10 +52,10 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             throw new InvalidOperationException("The requested staging run is not active or has a different configuration.");
         }
 
-        _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.SnapshotId == staging.SnapshotId));
-        _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.SnapshotId == staging.SnapshotId));
-        _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == staging.SnapshotId));
-        _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.SnapshotId == staging.SnapshotId));
+        _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
+        _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.RunId == staging.RunId && value.SnapshotId == staging.SnapshotId));
 
         foreach (var story in staging.Stories)
         {
@@ -285,8 +285,11 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId), value.Title, value.State, value.ChangedDate,
             DeserializeFields(value.FieldsJson), DeserializeRelations(value.RelationsJson), domainLinks.Where(link => link.StoryKey == TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId)).Select(link => link.TestCaseKey).ToArray(),
             DeserializeGuids(value.ScopeIdsJson), value.EnteredMappedCompletedAt,
-            value.IterationPath is null ? null : new TfsIterationDates(value.IterationPath, value.IterationStartDate, value.IterationFinishDate))).ToArray();
-        var aggregates = storyValues.ToDictionary(value => value.Key, value => TestCaseAggregator.Aggregate(value.Key, domainLinks, domainResults, configuredPlans));
+            value.IterationPath is null ? null : new TfsIterationDates(value.IterationPath, value.IterationStartDate, value.IterationFinishDate),
+            value.IsHistorical)).ToArray();
+        var aggregates = storyValues
+            .Where(value => !value.IsHistorical)
+            .ToDictionary(value => value.Key, value => TestCaseAggregator.Aggregate(value.Key, domainLinks, domainResults, configuredPlans));
         return new SyncSnapshot(entity.SnapshotId, entity.RunId, entity.ConfigVersion, entity.PublishedAt, storyValues, domainLinks, tfsResults, aggregates, DeserializeIntSet(entity.ConfiguredPlanIdsJson));
     }
 
@@ -294,7 +297,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
     {
         SnapshotId = staging.SnapshotId, RunId = staging.RunId, CollectionId = story.Key.CollectionId, ProjectId = story.Key.ProjectId, WorkItemId = story.Key.WorkItemId,
         Title = story.Title, State = story.State, ChangedDate = story.ChangedDate, EnteredMappedCompletedAt = story.EnteredMappedCompletedAt,
-        IsHistorical = false, FieldsJson = JsonSerializer.Serialize(story.Fields),
+        IsHistorical = story.IsHistorical, FieldsJson = JsonSerializer.Serialize(story.Fields),
         ScopeIdsJson = JsonSerializer.Serialize(story.ScopeIds),
         RelationsJson = SerializeRelations(story.Relations),
         IterationStartDate = story.IterationDates?.StartDate,
