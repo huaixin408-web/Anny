@@ -113,6 +113,11 @@ public sealed class SyncCoordinator
                 allResults.AddRange(previousSnapshot.Results.Where(result => historicalTestCases.Contains(result.TestCaseKey)));
             }
 
+            allResults = allResults
+                .GroupBy(result => (result.TestCaseKey, result.TestPlanId, result.ResultId))
+                .Select(group => group.First())
+                .ToList();
+
             var configuredPlans = configuration.TestPlans.Select(plan => plan.PlanId).ToHashSet();
             var aggregates = stories.Where(story => !story.IsHistorical).ToDictionary(
                 story => story.Key,

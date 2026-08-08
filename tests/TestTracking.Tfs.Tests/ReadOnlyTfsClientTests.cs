@@ -76,7 +76,12 @@ public sealed class ReadOnlyTfsClientTests
                 return Json(new { serverVersion = "Azure DevOps Server 2022" });
             }
 
-            if (request.RequestUri.AbsolutePath.Contains($"/{secondProject}/_apis/wit/workitems/1", StringComparison.Ordinal))
+            if (request.RequestUri.AbsolutePath.Contains($"/{secondProject}/_apis/wit/wiql", StringComparison.Ordinal))
+            {
+                return Json(new { workItems = new[] { new { id = 7 } } });
+            }
+
+            if (request.RequestUri.AbsolutePath.Contains($"/{secondProject}/_apis/wit/workitems/7", StringComparison.Ordinal))
             {
                 return new HttpResponseMessage(HttpStatusCode.Forbidden);
             }
@@ -95,9 +100,42 @@ public sealed class ReadOnlyTfsClientTests
         var capabilities = await sut.ProbeCapabilities(configuration);
 
         Assert.False(capabilities.IsSupported);
-        Assert.Contains($"scope:{secondProject:N}:work-items", capabilities.MissingItems);
+        Assert.Contains($"scope:{scopes[1].ScopeId}:work-items", capabilities.MissingItems);
         Assert.Contains("plan:2:test-plans", capabilities.MissingItems);
         Assert.All(capabilities.MissingItems, item => Assert.DoesNotContain("?", item, StringComparison.Ordinal));
+        Assert.DoesNotContain(requests.Requests, request => request.RequestUri!.AbsolutePath.Contains("runs/0/results", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Probe_allows_empty_scope_and_plan_but_reports_iteration_failure_by_scope()
+    {
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var firstScope = new TfsScope(collection, project, "Area", "Iteration\\First");
+        var secondScope = new TfsScope(collection, project, "Area", "Iteration\\Second");
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/_apis/connectionData", StringComparison.Ordinal))
+            {
+                return Json(new { serverVersion = "Azure DevOps Server 2022" });
+            }
+
+            if (request.RequestUri.AbsolutePath.Contains("Iterations/Second", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
+
+            return Json(new { workItems = Array.Empty<object>(), value = Array.Empty<object>() });
+        });
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+
+        var capabilities = await sut.ProbeCapabilities(new TfsSyncConfiguration(Guid.NewGuid(), [firstScope, secondScope], []));
+
+        Assert.False(capabilities.IsSupported);
+        Assert.Contains($"scope:{secondScope.ScopeId}:iterations", capabilities.MissingItems);
+        Assert.DoesNotContain(requests.Requests, request => request.RequestUri!.AbsolutePath.Contains("workitems/", StringComparison.Ordinal));
+        Assert.DoesNotContain(requests.Requests, request => request.RequestUri!.AbsolutePath.Contains("runs/", StringComparison.Ordinal));
     }
 
     [Fact]

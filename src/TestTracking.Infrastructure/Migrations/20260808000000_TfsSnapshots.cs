@@ -40,9 +40,10 @@ public sealed partial class TfsSnapshots : Migration
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL,
                 [Title] nvarchar(200) NULL, [State] nvarchar(100) NULL, [AreaPath] nvarchar(500) NULL, [IterationPath] nvarchar(500) NULL,
                 [ChangedDate] datetimeoffset NULL, [EnteredMappedCompletedAt] datetimeoffset NULL, [IsHistorical] bit NOT NULL, [FieldsJson] nvarchar(4000) NOT NULL, [ScopeIdsJson] nvarchar(4000) NOT NULL, [IterationStartDate] date NULL, [IterationFinishDate] date NULL, [RelationsJson] nvarchar(8000) NOT NULL,
-                CONSTRAINT [PK_StagingStories] PRIMARY KEY ([SnapshotId], [CollectionId], [ProjectId], [WorkItemId])
+                CONSTRAINT [PK_StagingStories] PRIMARY KEY ([RunId], [SnapshotId], [CollectionId], [ProjectId], [WorkItemId]),
+                CONSTRAINT [FK_StagingStories_SyncRuns] FOREIGN KEY ([RunId]) REFERENCES [SyncRuns] ([RunId]) ON DELETE CASCADE
             );
-            CREATE INDEX [IX_StagingStories_StableKey] ON [StagingStories] ([CollectionId], [ProjectId], [WorkItemId]);
+            CREATE INDEX [IX_StagingStories_StableKey] ON [StagingStories] ([RunId], [CollectionId], [ProjectId], [WorkItemId]);
 
             CREATE TABLE [PublishedStories] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL,
@@ -55,9 +56,10 @@ public sealed partial class TfsSnapshots : Migration
 
             CREATE TABLE [StagingTestCases] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL, [IsHistorical] bit NOT NULL,
-                CONSTRAINT [PK_StagingTestCases] PRIMARY KEY ([SnapshotId], [CollectionId], [ProjectId], [WorkItemId])
+                CONSTRAINT [PK_StagingTestCases] PRIMARY KEY ([RunId], [SnapshotId], [CollectionId], [ProjectId], [WorkItemId]),
+                CONSTRAINT [FK_StagingTestCases_SyncRuns] FOREIGN KEY ([RunId]) REFERENCES [SyncRuns] ([RunId]) ON DELETE CASCADE
             );
-            CREATE INDEX [IX_StagingTestCases_StableKey] ON [StagingTestCases] ([CollectionId], [ProjectId], [WorkItemId]);
+            CREATE INDEX [IX_StagingTestCases_StableKey] ON [StagingTestCases] ([RunId], [CollectionId], [ProjectId], [WorkItemId]);
 
             CREATE TABLE [PublishedTestCases] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL, [IsHistorical] bit NOT NULL,
@@ -69,9 +71,10 @@ public sealed partial class TfsSnapshots : Migration
             CREATE TABLE [StagingStoryTestCaseLinks] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [StoryCollectionId] uniqueidentifier NOT NULL, [StoryProjectId] uniqueidentifier NOT NULL, [StoryWorkItemId] int NOT NULL,
                 [TestCaseCollectionId] uniqueidentifier NOT NULL, [TestCaseProjectId] uniqueidentifier NOT NULL, [TestCaseWorkItemId] int NOT NULL, [Relation] nvarchar(200) NULL,
-                CONSTRAINT [PK_StagingStoryTestCaseLinks] PRIMARY KEY ([SnapshotId], [StoryCollectionId], [StoryProjectId], [StoryWorkItemId], [TestCaseCollectionId], [TestCaseProjectId], [TestCaseWorkItemId])
+                CONSTRAINT [PK_StagingStoryTestCaseLinks] PRIMARY KEY ([RunId], [SnapshotId], [StoryCollectionId], [StoryProjectId], [StoryWorkItemId], [TestCaseCollectionId], [TestCaseProjectId], [TestCaseWorkItemId]),
+                CONSTRAINT [FK_StagingStoryTestCaseLinks_SyncRuns] FOREIGN KEY ([RunId]) REFERENCES [SyncRuns] ([RunId]) ON DELETE CASCADE
             );
-            CREATE INDEX [IX_StagingStoryTestCaseLinks_TestCase] ON [StagingStoryTestCaseLinks] ([SnapshotId], [TestCaseCollectionId], [TestCaseProjectId], [TestCaseWorkItemId]);
+            CREATE INDEX [IX_StagingStoryTestCaseLinks_TestCase] ON [StagingStoryTestCaseLinks] ([RunId], [SnapshotId], [TestCaseCollectionId], [TestCaseProjectId], [TestCaseWorkItemId]);
 
             CREATE TABLE [PublishedStoryTestCaseLinks] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [StoryCollectionId] uniqueidentifier NOT NULL, [StoryProjectId] uniqueidentifier NOT NULL, [StoryWorkItemId] int NOT NULL,
@@ -84,9 +87,10 @@ public sealed partial class TfsSnapshots : Migration
             CREATE TABLE [StagingTestResults] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [TestCaseId] int NOT NULL, [PlanId] int NOT NULL, [ResultId] bigint NOT NULL,
                 [Outcome] nvarchar(32) NOT NULL, [CompletedDate] datetimeoffset NULL,
-                CONSTRAINT [PK_StagingTestResults] PRIMARY KEY ([SnapshotId], [CollectionId], [ProjectId], [TestCaseId], [PlanId], [ResultId])
+                CONSTRAINT [PK_StagingTestResults] PRIMARY KEY ([RunId], [SnapshotId], [CollectionId], [ProjectId], [TestCaseId], [PlanId], [ResultId]),
+                CONSTRAINT [FK_StagingTestResults_SyncRuns] FOREIGN KEY ([RunId]) REFERENCES [SyncRuns] ([RunId]) ON DELETE CASCADE
             );
-            CREATE INDEX [IX_StagingTestResults_Latest] ON [StagingTestResults] ([SnapshotId], [CollectionId], [ProjectId], [TestCaseId], [CompletedDate], [ResultId]);
+            CREATE INDEX [IX_StagingTestResults_Latest] ON [StagingTestResults] ([RunId], [SnapshotId], [CollectionId], [ProjectId], [TestCaseId], [CompletedDate], [ResultId]);
 
             CREATE TABLE [PublishedTestResults] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [TestCaseId] int NOT NULL, [PlanId] int NOT NULL, [ResultId] bigint NOT NULL,

@@ -9,6 +9,24 @@ namespace TestTracking.Infrastructure.Tests;
 public sealed class TfsSnapshotStoreTests
 {
     [Fact]
+    public void Staging_keys_include_run_id_and_reference_the_run()
+    {
+        using var context = TestContextFactory.Create();
+        foreach (var type in new[]
+                 {
+                     typeof(StagingStoryEntity),
+                     typeof(StagingTestCaseEntity),
+                     typeof(StagingStoryTestCaseLinkEntity),
+                     typeof(StagingTestResultEntity),
+                 })
+        {
+            var entity = context.Model.FindEntityType(type)!;
+            Assert.Contains("RunId", entity.FindPrimaryKey()!.Properties.Select(property => property.Name));
+            Assert.Contains(entity.GetForeignKeys(), foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(SyncRunEntity));
+        }
+    }
+
+    [Fact]
     public async Task Publish_requires_the_staged_snapshot_marker_and_replay_is_rejected_but_empty_is_valid()
     {
         await using var context = TestContextFactory.Create();
@@ -128,8 +146,9 @@ public sealed class TfsSnapshotStoreTests
         var secondRun = Guid.NewGuid();
         var firstConfig = Guid.NewGuid();
         var secondConfig = Guid.NewGuid();
-        var firstStory = new TfsStory(TfsStableKey.Create(collection, Guid.NewGuid(), 1), "First", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
-        var secondStory = new TfsStory(TfsStableKey.Create(collection, Guid.NewGuid(), 2), "Second", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
+        var stableKey = TfsStableKey.Create(collection, Guid.NewGuid(), 1);
+        var firstStory = new TfsStory(stableKey, "First", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
+        var secondStory = new TfsStory(stableKey, "Second", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>());
 
         await store.StartRunAsync(new SyncRunRecord(firstRun, firstConfig, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
         await store.StageAsync(new SyncStagingData(snapshotId, firstRun, firstConfig, [firstStory], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
@@ -139,6 +158,44 @@ public sealed class TfsSnapshotStoreTests
         Assert.Equal(2, context.StagingStories.Count());
         Assert.Contains(context.StagingStories, value => value.RunId == firstRun);
         Assert.Contains(context.StagingStories, value => value.RunId == secondRun);
+    }
+
+    [Fact]
+    public async Task Test_cases_are_historical_only_when_all_linked_stories_are_historical()
+    {
+        await using var context = TestContextFactory.Create();
+        var store = new EfSyncSnapshotStore(context);
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        var config = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        var historicalStory = TfsStableKey.Create(collection, project, 1);
+        var activeStory = TfsStableKey.Create(collection, project, 2);
+        var historicalOnlyCase = TfsStableKey.Create(collection, project, 11);
+        var sharedCase = TfsStableKey.Create(collection, project, 12);
+        var activeOnlyCase = TfsStableKey.Create(collection, project, 13);
+        var stories = new[]
+        {
+            new TfsStory(historicalStory, "Old", "Done", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>(), IsHistorical: true),
+            new TfsStory(activeStory, "Active", "Active", null, new Dictionary<string, object?>(), [], [], new HashSet<Guid>()),
+        };
+        var links = new[]
+        {
+            new StoryTestCaseLink(historicalStory, historicalOnlyCase),
+            new StoryTestCaseLink(historicalStory, sharedCase),
+            new StoryTestCaseLink(activeStory, sharedCase),
+            new StoryTestCaseLink(activeStory, activeOnlyCase),
+        };
+
+        await store.StartRunAsync(new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(snapshotId, runId, config, stories, links, [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+        await store.PublishAndCompleteAsync(runId, snapshotId, new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>()));
+
+        var published = await context.PublishedTestCases.ToListAsync();
+        Assert.True(Assert.Single(published, value => value.WorkItemId == historicalOnlyCase.WorkItemId).IsHistorical);
+        Assert.False(Assert.Single(published, value => value.WorkItemId == sharedCase.WorkItemId).IsHistorical);
+        Assert.False(Assert.Single(published, value => value.WorkItemId == activeOnlyCase.WorkItemId).IsHistorical);
     }
 
     private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor

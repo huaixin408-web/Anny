@@ -47,7 +47,13 @@ internal static class SnapshotPersistenceModel
     {
         var entity = modelBuilder.Entity<T>();
         entity.ToTable(table);
-        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+        if (typeof(T) == typeof(StagingStoryEntity))
+        {
+            entity.HasKey(value => new { value.RunId, value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+            entity.HasOne<SyncRunEntity>().WithMany().HasForeignKey(value => value.RunId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_StagingStories_SyncRuns");
+        }
+        else
+            entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
         entity.Property(value => value.Title).HasMaxLength(200);
         entity.Property(value => value.State).HasMaxLength(100);
         entity.Property(value => value.AreaPath).HasMaxLength(500);
@@ -55,7 +61,10 @@ internal static class SnapshotPersistenceModel
         entity.Property(value => value.FieldsJson).HasMaxLength(4000).IsRequired();
         entity.Property(value => value.ScopeIdsJson).HasMaxLength(4000).IsRequired();
         entity.Property(value => value.RelationsJson).HasMaxLength(8000).IsRequired();
-        entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
+        if (typeof(T) == typeof(StagingStoryEntity))
+            entity.HasIndex(value => new { value.RunId, value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
+        else
+            entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
         if (typeof(T) == typeof(PublishedStoryEntity))
             entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedStories_Snapshots");
     }
@@ -64,8 +73,17 @@ internal static class SnapshotPersistenceModel
     {
         var entity = modelBuilder.Entity<T>();
         entity.ToTable(table);
-        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
-        entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
+        if (typeof(T) == typeof(StagingTestCaseEntity))
+        {
+            entity.HasKey(value => new { value.RunId, value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+            entity.HasOne<SyncRunEntity>().WithMany().HasForeignKey(value => value.RunId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_StagingTestCases_SyncRuns");
+        }
+        else
+            entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+        if (typeof(T) == typeof(StagingTestCaseEntity))
+            entity.HasIndex(value => new { value.RunId, value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
+        else
+            entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
         if (typeof(T) == typeof(PublishedTestCaseEntity))
             entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedTestCases_Snapshots");
     }
@@ -74,18 +92,37 @@ internal static class SnapshotPersistenceModel
     {
         var entity = modelBuilder.Entity<T>();
         entity.ToTable(table);
-        entity.HasKey(value => new
+        if (typeof(T) == typeof(StagingStoryTestCaseLinkEntity))
         {
-            value.SnapshotId,
-            value.StoryCollectionId,
-            value.StoryProjectId,
-            value.StoryWorkItemId,
-            value.TestCaseCollectionId,
-            value.TestCaseProjectId,
-            value.TestCaseWorkItemId,
-        });
+            entity.HasKey(value => new
+            {
+                value.RunId,
+                value.SnapshotId,
+                value.StoryCollectionId,
+                value.StoryProjectId,
+                value.StoryWorkItemId,
+                value.TestCaseCollectionId,
+                value.TestCaseProjectId,
+                value.TestCaseWorkItemId,
+            });
+            entity.HasOne<SyncRunEntity>().WithMany().HasForeignKey(value => value.RunId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_StagingStoryTestCaseLinks_SyncRuns");
+        }
+        else
+            entity.HasKey(value => new
+            {
+                value.SnapshotId,
+                value.StoryCollectionId,
+                value.StoryProjectId,
+                value.StoryWorkItemId,
+                value.TestCaseCollectionId,
+                value.TestCaseProjectId,
+                value.TestCaseWorkItemId,
+            });
         entity.Property(value => value.Relation).HasMaxLength(200);
-        entity.HasIndex(value => new { value.SnapshotId, value.TestCaseCollectionId, value.TestCaseProjectId, value.TestCaseWorkItemId }).HasDatabaseName($"IX_{table}_TestCase");
+        if (typeof(T) == typeof(StagingStoryTestCaseLinkEntity))
+            entity.HasIndex(value => new { value.RunId, value.SnapshotId, value.TestCaseCollectionId, value.TestCaseProjectId, value.TestCaseWorkItemId }).HasDatabaseName($"IX_{table}_TestCase");
+        else
+            entity.HasIndex(value => new { value.SnapshotId, value.TestCaseCollectionId, value.TestCaseProjectId, value.TestCaseWorkItemId }).HasDatabaseName($"IX_{table}_TestCase");
         if (typeof(T) == typeof(PublishedStoryTestCaseLinkEntity))
             entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedStoryTestCaseLinks_Snapshots");
     }
@@ -94,9 +131,18 @@ internal static class SnapshotPersistenceModel
     {
         var entity = modelBuilder.Entity<T>();
         entity.ToTable(table);
-        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.PlanId, value.ResultId });
+        if (typeof(T) == typeof(StagingTestResultEntity))
+        {
+            entity.HasKey(value => new { value.RunId, value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.PlanId, value.ResultId });
+            entity.HasOne<SyncRunEntity>().WithMany().HasForeignKey(value => value.RunId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_StagingTestResults_SyncRuns");
+        }
+        else
+            entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.PlanId, value.ResultId });
         entity.Property(value => value.Outcome).HasMaxLength(32).IsRequired();
-        entity.HasIndex(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.CompletedDate, value.ResultId }).HasDatabaseName($"IX_{table}_Latest");
+        if (typeof(T) == typeof(StagingTestResultEntity))
+            entity.HasIndex(value => new { value.RunId, value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.CompletedDate, value.ResultId }).HasDatabaseName($"IX_{table}_Latest");
+        else
+            entity.HasIndex(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.CompletedDate, value.ResultId }).HasDatabaseName($"IX_{table}_Latest");
         if (typeof(T) == typeof(PublishedTestResultEntity))
             entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedTestResults_Snapshots");
     }

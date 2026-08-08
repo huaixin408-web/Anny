@@ -62,6 +62,10 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             _context.StagingStories.Add(ToStagingStory(story, staging));
         }
 
+        var historicalStories = staging.Stories
+            .Where(value => value.IsHistorical)
+            .Select(value => value.Key)
+            .ToHashSet();
         foreach (var key in staging.Links.Select(value => value.TestCaseKey).Distinct())
         {
             _context.StagingTestCases.Add(new StagingTestCaseEntity
@@ -71,6 +75,9 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
                 CollectionId = key.CollectionId,
                 ProjectId = key.ProjectId,
                 WorkItemId = key.WorkItemId,
+                IsHistorical = staging.Links
+                    .Where(value => value.TestCaseKey == key)
+                    .All(value => historicalStories.Contains(value.StoryKey)),
             });
         }
 

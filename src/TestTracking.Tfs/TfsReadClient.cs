@@ -172,35 +172,35 @@ public sealed class TfsReadClient : ITfsReadClient
         }
 
         var workItemsAvailable = true;
-        foreach (var scope in configuration.Scopes
-                     .GroupBy(value => (value.CollectionId, value.ProjectId))
-                     .Select(group => group.First()))
+        foreach (var scope in configuration.Scopes)
         {
-            var scopePrefix = $"scope:{scope.ProjectId:N}";
+            var scopePrefix = $"scope:{scope.ScopeId}";
+            var wiqlIds = await ProbeWiqlIdsAsync(scope, $"{scopePrefix}:wiql", missing, cancellationToken).ConfigureAwait(false);
+            if (wiqlIds is null)
+            {
+                workItemsAvailable = false;
+            }
+            else if (wiqlIds.Count > 0)
+            {
+                workItemsAvailable &= await ProbeEndpointAsync(
+                    HttpMethod.Post,
+                    Relative($"_apis/wit/workitemsbatch?api-version={_options.ApiVersion}", scope.ProjectId),
+                    new Dictionary<string, object?> { ["ids"] = wiqlIds.Take(200).ToArray(), ["$expand"] = "Relations" },
+                    $"{scopePrefix}:work-items-batch",
+                    missing,
+                    cancellationToken).ConfigureAwait(false);
+                workItemsAvailable &= await ProbeEndpointAsync(
+                    HttpMethod.Get,
+                    Relative($"_apis/wit/workitems/{wiqlIds[0]}?api-version={_options.ApiVersion}", scope.ProjectId),
+                    null,
+                    $"{scopePrefix}:work-items",
+                    missing,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             workItemsAvailable &= await ProbeEndpointAsync(
                 HttpMethod.Get,
-                Relative($"_apis/wit/workitems/1?api-version={_options.ApiVersion}", scope.ProjectId),
-                null,
-                $"{scopePrefix}:work-items",
-                missing,
-                cancellationToken).ConfigureAwait(false);
-            workItemsAvailable &= await ProbeEndpointAsync(
-                HttpMethod.Post,
-                Relative($"_apis/wit/wiql?api-version={_options.ApiVersion}", scope.ProjectId),
-                new { query = "SELECT [System.Id] FROM WorkItems WHERE [System.Id] = 0" },
-                $"{scopePrefix}:wiql",
-                missing,
-                cancellationToken).ConfigureAwait(false);
-            workItemsAvailable &= await ProbeEndpointAsync(
-                HttpMethod.Post,
-                Relative($"_apis/wit/workitemsbatch?api-version={_options.ApiVersion}", scope.ProjectId),
-                new Dictionary<string, object?> { ["ids"] = new[] { 1 }, ["$expand"] = "Relations" },
-                $"{scopePrefix}:work-items-batch",
-                missing,
-                cancellationToken).ConfigureAwait(false);
-            workItemsAvailable &= await ProbeEndpointAsync(
-                HttpMethod.Get,
-                Relative($"_apis/wit/classificationnodes/Iterations?api-version={_options.ApiVersion}", scope.ProjectId),
+                BuildIterationProbeUri(scope),
                 null,
                 $"{scopePrefix}:iterations",
                 missing,
@@ -219,20 +219,18 @@ public sealed class TfsReadClient : ITfsReadClient
                 $"{planPrefix}:test-plans",
                 missing,
                 cancellationToken).ConfigureAwait(false);
-            runsAvailable &= await ProbeEndpointAsync(
-                HttpMethod.Get,
-                Relative($"_apis/test/runs?planId={plan.PlanId}&$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
-                null,
-                $"{planPrefix}:test-runs",
-                missing,
-                cancellationToken).ConfigureAwait(false);
-            runsAvailable &= await ProbeEndpointAsync(
-                HttpMethod.Get,
-                Relative($"_apis/test/runs/0/results?planId={plan.PlanId}&$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
-                null,
-                $"{planPrefix}:test-results",
-                missing,
-                cancellationToken).ConfigureAwait(false);
+            var runProbe = await ProbeRunAsync(plan, $"{planPrefix}:test-runs", missing, cancellationToken).ConfigureAwait(false);
+            runsAvailable &= runProbe.Success;
+            if (runProbe.RunId is not null)
+            {
+                runsAvailable &= await ProbeEndpointAsync(
+                    HttpMethod.Get,
+                    Relative($"_apis/test/runs/{runProbe.RunId.Value}/results?$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
+                    null,
+                    $"{planPrefix}:test-results",
+                    missing,
+                    cancellationToken).ConfigureAwait(false);
+            }
         }
 
         return new TfsCapabilities(
@@ -628,6 +626,94 @@ public sealed class TfsReadClient : ITfsReadClient
         return false;
     }
 
+    private async Task<IReadOnlyList<int>?> ProbeWiqlIdsAsync(
+        TfsScope scope,
+        string missingKey,
+        ICollection<string> missing,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await SendPostJsonAsync(
+                Relative($"_apis/wit/wiql?api-version={_options.ApiVersion}", scope.ProjectId),
+                new { query = "SELECT TOP 1 [System.Id] FROM WorkItems WHERE [System.Id] > 0" },
+                cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                missing.Add(missingKey);
+                return null;
+            }
+
+            using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+            if (!document.RootElement.TryGetProperty("workItems", out var values))
+            {
+                return [];
+            }
+
+            if (values.ValueKind != JsonValueKind.Array)
+            {
+                missing.Add(missingKey);
+                return null;
+            }
+
+            return values.EnumerateArray()
+                .Select(value => GetInt(value, "id"))
+                .Where(value => value > 0)
+                .Take(200)
+                .ToArray();
+        }
+        catch (HttpRequestException)
+        {
+        }
+        catch (JsonException)
+        {
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        missing.Add(missingKey);
+        return null;
+    }
+
+    private async Task<(bool Success, int? RunId)> ProbeRunAsync(
+        TfsTestPlanSelection plan,
+        string missingKey,
+        ICollection<string> missing,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await SendGetAsync(
+                Relative($"_apis/test/runs?planId={plan.PlanId}&$top=1&api-version={_options.ApiVersion}", plan.ProjectId),
+                cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                missing.Add(missingKey);
+                return (false, null);
+            }
+
+            using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+            var values = ReadArray(document.RootElement);
+            var runId = values
+                .Select(value => GetInt(value, "id"))
+                .FirstOrDefault(value => value > 0);
+            return (true, runId > 0 ? runId : null);
+        }
+        catch (HttpRequestException)
+        {
+        }
+        catch (JsonException)
+        {
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        missing.Add(missingKey);
+        return (false, null);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         Uri uri,
@@ -665,6 +751,15 @@ public sealed class TfsReadClient : ITfsReadClient
         }
 
         return path;
+    }
+
+    private Uri BuildIterationProbeUri(TfsScope scope)
+    {
+        var rootlessPath = StripIterationProjectRoot(scope.IterationPath);
+        var encodedPath = string.Join("/", rootlessPath.Split('\\', StringSplitOptions.RemoveEmptyEntries)
+            .Select(Uri.EscapeDataString));
+        var suffix = string.IsNullOrWhiteSpace(encodedPath) ? string.Empty : "/" + encodedPath;
+        return Relative($"_apis/wit/classificationnodes/Iterations{suffix}?api-version={_options.ApiVersion}", scope.ProjectId);
     }
 
     private static Task EnsureSuccessAsync(HttpResponseMessage response)
