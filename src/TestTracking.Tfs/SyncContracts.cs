@@ -186,6 +186,41 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
         get { lock (_gate) return _staging.Values.ToArray(); }
     }
 
+    /// <summary>
+    /// Returns the snapshots retained by the in-memory store.  A published
+    /// store has the same retention contract as the SQL implementation: only
+    /// the current and immediately previous snapshots are addressable.
+    /// </summary>
+    public IReadOnlyList<SyncSnapshot> PublishedSnapshots
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _snapshots.Values.OrderBy(value => value.PublishedAt).ToArray();
+            }
+        }
+    }
+
+    private void RetainCurrentAndPrevious()
+    {
+        var retainedIds = new HashSet<Guid>();
+        if (_current is not null)
+        {
+            retainedIds.Add(_current.SnapshotId);
+        }
+
+        if (_previous is not null)
+        {
+            retainedIds.Add(_previous.SnapshotId);
+        }
+
+        foreach (var staleId in _snapshots.Keys.Where(id => !retainedIds.Contains(id)).ToArray())
+        {
+            _snapshots.Remove(staleId);
+        }
+    }
+
     public Task StartRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default)
     {
         lock (_gate) _runs[run.RunId] = run;
@@ -225,11 +260,7 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
                 staging.Aggregates,
                 staging.ConfiguredPlans);
             _snapshots[snapshotId] = _current;
-            while (_snapshots.Count > 2)
-            {
-                var stale = _snapshots.Values.OrderBy(value => value.PublishedAt).First();
-                _snapshots.Remove(stale.SnapshotId);
-            }
+            RetainCurrentAndPrevious();
             _staging.Remove(runId);
         }
 
@@ -249,11 +280,7 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
             _current = new SyncSnapshot(staging.SnapshotId, staging.RunId, staging.ConfigVersion, DateTimeOffset.UtcNow,
                 staging.Stories, staging.Links, staging.Results, staging.Aggregates, staging.ConfiguredPlans);
             _snapshots[snapshotId] = _current;
-            while (_snapshots.Count > 2)
-            {
-                var stale = _snapshots.Values.OrderBy(value => value.PublishedAt).First();
-                _snapshots.Remove(stale.SnapshotId);
-            }
+            RetainCurrentAndPrevious();
             _staging.Remove(runId);
             _runs[completedRun.RunId] = completedRun;
         }
