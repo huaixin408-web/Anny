@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TestTracking.Domain\TestTracking.Domain.csproj" />
+    <ProjectReference Include="..\TestTracking.Tfs\TestTracking.Tfs.csproj" />
   </ItemGroup>
 
 </Project>

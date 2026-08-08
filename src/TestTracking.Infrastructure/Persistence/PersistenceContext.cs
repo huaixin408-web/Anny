@@ -49,6 +49,16 @@ public sealed class TrackingDbContext : DbContext
     public DbSet<TestPlanSelectionEntity> TestPlanSelections => Set<TestPlanSelectionEntity>();
     public DbSet<StateMappingEntity> StateMappings => Set<StateMappingEntity>();
     public DbSet<IdentityMappingEntity> IdentityMappings => Set<IdentityMappingEntity>();
+    public DbSet<SyncRunEntity> SyncRuns => Set<SyncRunEntity>();
+    public DbSet<PublishedSnapshotEntity> PublishedSnapshots => Set<PublishedSnapshotEntity>();
+    public DbSet<StagingStoryEntity> StagingStories => Set<StagingStoryEntity>();
+    public DbSet<PublishedStoryEntity> PublishedStories => Set<PublishedStoryEntity>();
+    public DbSet<StagingTestCaseEntity> StagingTestCases => Set<StagingTestCaseEntity>();
+    public DbSet<PublishedTestCaseEntity> PublishedTestCases => Set<PublishedTestCaseEntity>();
+    public DbSet<StagingStoryTestCaseLinkEntity> StagingStoryTestCaseLinks => Set<StagingStoryTestCaseLinkEntity>();
+    public DbSet<PublishedStoryTestCaseLinkEntity> PublishedStoryTestCaseLinks => Set<PublishedStoryTestCaseLinkEntity>();
+    public DbSet<StagingTestResultEntity> StagingTestResults => Set<StagingTestResultEntity>();
+    public DbSet<PublishedTestResultEntity> PublishedTestResults => Set<PublishedTestResultEntity>();
     internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
 
     public IQueryable<AuditEventEntity> QueryAuditEvents() =>
@@ -61,6 +71,7 @@ public sealed class TrackingDbContext : DbContext
         ConfigureLocalTasks(modelBuilder.Entity<LocalTaskEntity>());
         ConfigureStoryExtensions(modelBuilder.Entity<StoryExtensionEntity>());
         ConfigureConfiguration(modelBuilder);
+        ConfigureSnapshots(modelBuilder);
         ConfigureAudit(modelBuilder.Entity<AuditEventEntity>());
     }
 
@@ -258,6 +269,120 @@ public sealed class TrackingDbContext : DbContext
         entity.HasIndex(audit => new { audit.ObjectType, audit.ObjectId, audit.OccurredAt })
             .HasDatabaseName("IX_AuditEvents_Object");
         entity.HasIndex(audit => audit.RequestId).HasDatabaseName("IX_AuditEvents_RequestId");
+    }
+
+    private static void ConfigureSnapshots(ModelBuilder modelBuilder)
+    {
+        var run = modelBuilder.Entity<SyncRunEntity>();
+        run.ToTable("SyncRuns");
+        run.HasKey(value => value.RunId);
+        run.Property(value => value.RunId).ValueGeneratedNever();
+        run.Property(value => value.ConfigVersion).IsRequired();
+        run.Property(value => value.Status).HasConversion<string>().HasMaxLength(32);
+        run.Property(value => value.SanitizedError).HasMaxLength(500);
+        run.Property(value => value.Counts).HasMaxLength(4000).IsRequired();
+        run.HasIndex(value => new { value.ConfigVersion, value.AttemptedAt })
+            .HasDatabaseName("IX_SyncRuns_Config_AttemptedAt");
+        run.HasIndex(value => value.Status).HasDatabaseName("IX_SyncRuns_Status");
+
+        var snapshot = modelBuilder.Entity<PublishedSnapshotEntity>();
+        snapshot.ToTable("PublishedSnapshots");
+        snapshot.HasKey(value => value.SnapshotId);
+        snapshot.Property(value => value.SnapshotId).ValueGeneratedNever();
+        snapshot.HasIndex(value => new { value.ConfigVersion, value.PublishedAt })
+            .HasDatabaseName("IX_PublishedSnapshots_Config_PublishedAt");
+        snapshot.HasIndex(value => new { value.IsCurrent, value.PublishedAt })
+            .HasDatabaseName("IX_PublishedSnapshots_Current_PublishedAt");
+        snapshot.HasOne<SyncRunEntity>()
+            .WithMany()
+            .HasForeignKey(value => value.RunId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_PublishedSnapshots_SyncRuns");
+
+        ConfigureSnapshotStory<StagingStoryEntity>(modelBuilder, "StagingStories");
+        ConfigureSnapshotStory<PublishedStoryEntity>(modelBuilder, "PublishedStories");
+        ConfigureSnapshotCase<StagingTestCaseEntity>(modelBuilder, "StagingTestCases");
+        ConfigureSnapshotCase<PublishedTestCaseEntity>(modelBuilder, "PublishedTestCases");
+        ConfigureSnapshotLink<StagingStoryTestCaseLinkEntity>(modelBuilder, "StagingStoryTestCaseLinks");
+        ConfigureSnapshotLink<PublishedStoryTestCaseLinkEntity>(modelBuilder, "PublishedStoryTestCaseLinks");
+        ConfigureSnapshotResult<StagingTestResultEntity>(modelBuilder, "StagingTestResults");
+        ConfigureSnapshotResult<PublishedTestResultEntity>(modelBuilder, "PublishedTestResults");
+    }
+
+    private static void ConfigureSnapshotStory<T>(ModelBuilder modelBuilder, string table)
+        where T : SnapshotStoryEntityBase
+    {
+        var entity = modelBuilder.Entity<T>();
+        entity.ToTable(table);
+        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+        entity.Property(value => value.Title).HasMaxLength(200);
+        entity.Property(value => value.State).HasMaxLength(100);
+        entity.Property(value => value.AreaPath).HasMaxLength(500);
+        entity.Property(value => value.IterationPath).HasMaxLength(500);
+        entity.Property(value => value.FieldsJson).HasMaxLength(4000).IsRequired();
+        entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId })
+            .HasDatabaseName($"IX_{table}_StableKey");
+        if (typeof(T) == typeof(PublishedStoryEntity))
+        {
+            entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedStories_Snapshots");
+        }
+    }
+
+    private static void ConfigureSnapshotCase<T>(ModelBuilder modelBuilder, string table)
+        where T : SnapshotTestCaseEntityBase
+    {
+        var entity = modelBuilder.Entity<T>();
+        entity.ToTable(table);
+        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.WorkItemId });
+        entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId })
+            .HasDatabaseName($"IX_{table}_StableKey");
+        if (typeof(T) == typeof(PublishedTestCaseEntity))
+        {
+            entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedTestCases_Snapshots");
+        }
+    }
+
+    private static void ConfigureSnapshotLink<T>(ModelBuilder modelBuilder, string table)
+        where T : SnapshotStoryTestCaseLinkEntityBase
+    {
+        var entity = modelBuilder.Entity<T>();
+        entity.ToTable(table);
+        entity.HasKey(value => new
+        {
+            value.SnapshotId,
+            value.StoryCollectionId,
+            value.StoryProjectId,
+            value.StoryWorkItemId,
+            value.TestCaseCollectionId,
+            value.TestCaseProjectId,
+            value.TestCaseWorkItemId,
+        });
+        entity.Property(value => value.Relation).HasMaxLength(200);
+        entity.HasIndex(value => new { value.SnapshotId, value.TestCaseCollectionId, value.TestCaseProjectId, value.TestCaseWorkItemId })
+            .HasDatabaseName($"IX_{table}_TestCase");
+        if (typeof(T) == typeof(PublishedStoryTestCaseLinkEntity))
+        {
+            entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedStoryTestCaseLinks_Snapshots");
+        }
+    }
+
+    private static void ConfigureSnapshotResult<T>(ModelBuilder modelBuilder, string table)
+        where T : SnapshotTestResultEntityBase
+    {
+        var entity = modelBuilder.Entity<T>();
+        entity.ToTable(table);
+        entity.HasKey(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.PlanId, value.ResultId });
+        entity.Property(value => value.Outcome).HasMaxLength(32).IsRequired();
+        entity.HasIndex(value => new { value.SnapshotId, value.CollectionId, value.ProjectId, value.TestCaseId, value.CompletedDate, value.ResultId })
+            .HasDatabaseName($"IX_{table}_Latest");
+        if (typeof(T) == typeof(PublishedTestResultEntity))
+        {
+            entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedTestResults_Snapshots");
+        }
     }
 
     private void ConvertLocalTaskDeletesToSoftDeletes()

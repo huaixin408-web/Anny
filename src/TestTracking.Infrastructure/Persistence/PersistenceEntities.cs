@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using TestTracking.Domain;
 
 namespace TestTracking.Infrastructure.Persistence;
@@ -190,4 +191,122 @@ public sealed class AuditEventEntity
     public required string ActorDisplayName { get; init; }
     public DateTimeOffset OccurredAt { get; init; }
     public required string RequestId { get; init; }
+}
+
+public enum SyncRunStatus
+{
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+public sealed class SyncRunEntity
+{
+    public Guid RunId { get; init; }
+    public Guid ConfigVersion { get; init; }
+    public DateTimeOffset AttemptedAt { get; init; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public SyncRunStatus Status { get; set; }
+    public string? SanitizedError { get; set; }
+    public string Counts { get; set; } = "{}";
+}
+
+public sealed class PublishedSnapshotEntity
+{
+    public Guid SnapshotId { get; init; }
+    public Guid RunId { get; init; }
+    public Guid ConfigVersion { get; init; }
+    public DateTimeOffset PublishedAt { get; init; }
+    public bool IsCurrent { get; set; }
+    public bool IsPrevious { get; set; }
+}
+
+[NotMapped]
+public abstract class SnapshotStoryEntityBase
+{
+    public Guid SnapshotId { get; init; }
+    public Guid RunId { get; init; }
+    public Guid CollectionId { get; init; }
+    public Guid ProjectId { get; init; }
+    public int WorkItemId { get; init; }
+    public string? Title { get; set; }
+    public string? State { get; set; }
+    public string? AreaPath { get; set; }
+    public string? IterationPath { get; set; }
+    public DateTimeOffset? ChangedDate { get; set; }
+    public DateTimeOffset? EnteredMappedCompletedAt { get; set; }
+    public bool IsHistorical { get; set; }
+    public string FieldsJson { get; set; } = "{}";
+}
+
+public sealed class StagingStoryEntity : SnapshotStoryEntityBase
+{
+}
+
+public sealed class PublishedStoryEntity : SnapshotStoryEntityBase
+{
+}
+
+[NotMapped]
+public abstract class SnapshotTestCaseEntityBase
+{
+    public Guid SnapshotId { get; init; }
+    public Guid RunId { get; init; }
+    public Guid CollectionId { get; init; }
+    public Guid ProjectId { get; init; }
+    public int WorkItemId { get; init; }
+    public bool IsHistorical { get; set; }
+}
+
+public sealed class StagingTestCaseEntity : SnapshotTestCaseEntityBase
+{
+}
+
+public sealed class PublishedTestCaseEntity : SnapshotTestCaseEntityBase
+{
+}
+
+[NotMapped]
+public abstract class SnapshotStoryTestCaseLinkEntityBase
+{
+    public Guid SnapshotId { get; init; }
+    public Guid RunId { get; init; }
+    public Guid StoryCollectionId { get; init; }
+    public Guid StoryProjectId { get; init; }
+    public int StoryWorkItemId { get; init; }
+    public Guid TestCaseCollectionId { get; init; }
+    public Guid TestCaseProjectId { get; init; }
+    public int TestCaseWorkItemId { get; init; }
+    public string? Relation { get; set; }
+}
+
+public sealed class StagingStoryTestCaseLinkEntity : SnapshotStoryTestCaseLinkEntityBase
+{
+}
+
+public sealed class PublishedStoryTestCaseLinkEntity : SnapshotStoryTestCaseLinkEntityBase
+{
+}
+
+[NotMapped]
+public abstract class SnapshotTestResultEntityBase
+{
+    public Guid SnapshotId { get; init; }
+    public Guid RunId { get; init; }
+    public Guid CollectionId { get; init; }
+    public Guid ProjectId { get; init; }
+    public int TestCaseId { get; init; }
+    public int PlanId { get; init; }
+    public long ResultId { get; init; }
+    public string Outcome { get; set; } = string.Empty;
+    public DateTimeOffset? CompletedDate { get; set; }
+}
+
+public sealed class StagingTestResultEntity : SnapshotTestResultEntityBase
+{
+}
+
+public sealed class PublishedTestResultEntity : SnapshotTestResultEntityBase
+{
 }

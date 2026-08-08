@@ -11,5 +11,5 @@ namespace TestTracking.Infrastructure.Migrations;
 public sealed class TrackingDbContextModelSnapshot : ModelSnapshot
 {
     protected override void BuildModel(ModelBuilder modelBuilder) =>
-        InitialPersistenceModel.Configure(modelBuilder);
+        SnapshotPersistenceModel.Configure(modelBuilder);
 }
