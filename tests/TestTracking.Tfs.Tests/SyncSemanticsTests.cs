@@ -15,9 +15,10 @@ public sealed class SyncSemanticsTests
         for (var index = 0; index < 3; index++)
         {
             var run = Guid.NewGuid();
+            var config = Guid.NewGuid();
             runs.Add(run);
-            await store.StartRunAsync(new SyncRunRecord(run, Guid.NewGuid(), DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
-            await store.StageAsync(new SyncStagingData(Guid.NewGuid(), run, Guid.NewGuid(), Array.Empty<TfsStory>(), Array.Empty<StoryTestCaseLink>(), Array.Empty<TfsTestResult>(), new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+            await store.StartRunAsync(new SyncRunRecord(run, config, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+            await store.StageAsync(new SyncStagingData(Guid.NewGuid(), run, config, Array.Empty<TfsStory>(), Array.Empty<StoryTestCaseLink>(), Array.Empty<TfsTestResult>(), new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
             await store.PublishAndCompleteAsync(run, store.Staging.Single().SnapshotId, new SyncRunRecord(run, Guid.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>()));
         }
 
@@ -29,18 +30,50 @@ public sealed class SyncSemanticsTests
     }
 
     [Fact]
+    public async Task In_memory_publish_requires_the_staged_snapshot_and_rejects_replay()
+    {
+        var store = new InMemorySyncSnapshotStore();
+        var run = Guid.NewGuid();
+        var config = Guid.NewGuid();
+        var snapshot = Guid.NewGuid();
+        await store.StartRunAsync(new SyncRunRecord(run, config, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(snapshot, run, config, [], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PublishAsync(run, Guid.NewGuid()));
+        await store.PublishAndCompleteAsync(run, snapshot, new SyncRunRecord(run, config, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PublishAsync(run, snapshot));
+    }
+
+    [Fact]
     public async Task Cleanup_removes_ended_run_staging_after_24_hours_but_not_before()
     {
         var store = new InMemorySyncSnapshotStore();
         var run = Guid.NewGuid();
+        var config = Guid.NewGuid();
         var attempted = DateTimeOffset.UtcNow.AddDays(-2);
-        await store.StartRunAsync(new SyncRunRecord(run, Guid.NewGuid(), attempted, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
-        await store.StageAsync(new SyncStagingData(Guid.NewGuid(), run, Guid.NewGuid(), Array.Empty<TfsStory>(), Array.Empty<StoryTestCaseLink>(), Array.Empty<TfsTestResult>(), new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+        await store.StartRunAsync(new SyncRunRecord(run, config, attempted, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(Guid.NewGuid(), run, config, Array.Empty<TfsStory>(), Array.Empty<StoryTestCaseLink>(), Array.Empty<TfsTestResult>(), new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
         await store.CompleteRunAsync(new SyncRunRecord(run, Guid.NewGuid(), attempted, attempted, SyncExecutionStatus.Failed, "SYNC_HTTP", new Dictionary<string, int>()));
 
         await store.CleanupAsync(attempted.AddHours(23));
         Assert.Single(store.Staging);
         await store.CleanupAsync(attempted.AddHours(25));
+        Assert.Empty(store.Staging);
+    }
+
+    [Fact]
+    public async Task Cleanup_removes_abandoned_running_run_staging_after_180_days()
+    {
+        var store = new InMemorySyncSnapshotStore();
+        var run = Guid.NewGuid();
+        var config = Guid.NewGuid();
+        var attempted = DateTimeOffset.UtcNow.AddDays(-181);
+        await store.StartRunAsync(new SyncRunRecord(run, config, attempted, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(Guid.NewGuid(), run, config, [], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+
+        await store.CleanupAsync(DateTimeOffset.UtcNow);
+
+        Assert.Empty(store.Runs);
         Assert.Empty(store.Staging);
     }
 

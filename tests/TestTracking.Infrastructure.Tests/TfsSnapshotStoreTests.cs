@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TestTracking.Domain;
 using TestTracking.Infrastructure.Persistence;
 using TestTracking.Tfs;
@@ -6,6 +8,76 @@ namespace TestTracking.Infrastructure.Tests;
 
 public sealed class TfsSnapshotStoreTests
 {
+    [Fact]
+    public async Task Publish_requires_the_staged_snapshot_marker_and_replay_is_rejected_but_empty_is_valid()
+    {
+        await using var context = TestContextFactory.Create();
+        var store = new EfSyncSnapshotStore(context);
+        var runId = Guid.NewGuid();
+        var config = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        await store.StartRunAsync(new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+        await store.StageAsync(new SyncStagingData(snapshotId, runId, config, [], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PublishAsync(runId, Guid.NewGuid()));
+        Assert.Null(await store.GetCurrentAsync());
+
+        await store.PublishAndCompleteAsync(runId, snapshotId, new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>()));
+        Assert.NotNull(await store.GetCurrentAsync());
+        Assert.Empty((await store.GetCurrentAsync())!.Stories);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PublishAsync(runId, snapshotId));
+    }
+
+    [Fact]
+    public async Task Failed_publish_clears_tracking_and_leaves_staging_for_a_retry()
+    {
+        var database = Guid.NewGuid().ToString();
+        var runId = Guid.NewGuid();
+        var config = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var story = new TfsStory(
+            TfsStableKey.Create(collection, project, 1),
+            "Story",
+            "Active",
+            DateTimeOffset.UtcNow,
+            new Dictionary<string, object?>(),
+            [],
+            [],
+            new HashSet<Guid>());
+
+        await using (var setupContext = TestContextFactory.Create(database))
+        {
+            var setupStore = new EfSyncSnapshotStore(setupContext);
+            await setupStore.StartRunAsync(new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, null, SyncExecutionStatus.Running, null, new Dictionary<string, int>()));
+            await setupStore.StageAsync(new SyncStagingData(snapshotId, runId, config, [story], [], [], new Dictionary<TfsStableKey, TestCaseSummary>(), new HashSet<int>()));
+        }
+
+        var failingOptions = new DbContextOptionsBuilder<TrackingDbContext>()
+            .UseInMemoryDatabase(database)
+            .AddInterceptors(new ThrowOnceSaveChangesInterceptor())
+            .Options;
+        await using (var failingContext = new TrackingDbContext(failingOptions, new StubActorAccessor(), new StubRequestAccessor(), new StubTimeProvider()))
+        {
+            var failingStore = new EfSyncSnapshotStore(failingContext);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failingStore.PublishAndCompleteAsync(
+                runId,
+                snapshotId,
+                new SyncRunRecord(runId, config, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SyncExecutionStatus.Succeeded, null, new Dictionary<string, int>())));
+            Assert.Empty(failingContext.ChangeTracker.Entries());
+        }
+
+        await using var verifyContext = TestContextFactory.Create(database);
+        Assert.Null(await new EfSyncSnapshotStore(verifyContext).GetCurrentAsync());
+        Assert.Single(verifyContext.StagingStories);
+        var persistedRun = Assert.Single(verifyContext.SyncRuns);
+        Assert.Equal(SyncRunStatus.Running, persistedRun.Status);
+        Assert.True(persistedRun.StageCompleted);
+        Assert.Equal(snapshotId, persistedRun.StagedSnapshotId);
+    }
+
     [Fact]
     public async Task Round_trip_preserves_scope_iteration_relations_and_configured_plans()
     {
@@ -43,5 +115,35 @@ public sealed class TfsSnapshotStoreTests
         Assert.Equal(story.IterationDates, loadedStory.IterationDates);
         Assert.Equal(story.Relations, loadedStory.Relations);
         Assert.Single(loaded.Links);
+    }
+
+    private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor
+    {
+        private int _remaining = 1;
+
+        public override InterceptionResult<int> SavingChanges(
+            DbContextEventData eventData,
+            InterceptionResult<int> result)
+        {
+            if (Interlocked.Exchange(ref _remaining, 0) == 1)
+            {
+                throw new InvalidOperationException("Simulated persistence failure.");
+            }
+
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _remaining, 0) == 1)
+            {
+                return ValueTask.FromException<InterceptionResult<int>>(new InvalidOperationException("Simulated persistence failure."));
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

@@ -33,7 +33,6 @@ public sealed class TfsReadClient : ITfsReadClient
             throw new ArgumentOutOfRangeException(nameof(listPageSize), "List page size must be between 1 and 200.");
         }
         _listPageSize = listPageSize;
-        _projectIds[options.Project] = Guid.Empty;
     }
 
     public Task<TfsCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default) => ProbeCapabilities(cancellationToken);
@@ -167,7 +166,9 @@ public sealed class TfsReadClient : ITfsReadClient
                 {
                     var key = TfsStableKey.Create(item.CollectionId, item.ProjectId, item.Id);
                     var fields = item.Fields;
-                    var relations = await ParseRelationsAsync(item.Relations, key.CollectionId, key.ProjectId, cancellationToken).ConfigureAwait(false);
+                    var sourceProjectName = GetString(fields, "System.TeamProject");
+                    CacheSourceProjectName(sourceProjectName, key.ProjectId);
+                    var relations = await ParseRelationsAsync(item.Relations, key.CollectionId, key.ProjectId, sourceProjectName, cancellationToken).ConfigureAwait(false);
                     var direct = relations
                         .Where(link => IsTestLink(link.Relation))
                         .Select(link => link.Target)
@@ -241,7 +242,9 @@ public sealed class TfsReadClient : ITfsReadClient
                 foreach (var item in response)
                 {
                     var storyKey = TfsStableKey.Create(item.CollectionId, item.ProjectId, item.Id);
-                    links.AddRange((await ParseRelationsAsync(item.Relations, storyKey.CollectionId, storyKey.ProjectId, cancellationToken).ConfigureAwait(false)).Where(link => IsTestLink(link.Relation)));
+                    var sourceProjectName = GetString(item.Fields, "System.TeamProject");
+                    CacheSourceProjectName(sourceProjectName, storyKey.ProjectId);
+                    links.AddRange((await ParseRelationsAsync(item.Relations, storyKey.CollectionId, storyKey.ProjectId, sourceProjectName, cancellationToken).ConfigureAwait(false)).Where(link => IsTestLink(link.Relation)));
                 }
             }
         }
@@ -563,6 +566,7 @@ public sealed class TfsReadClient : ITfsReadClient
         JsonElement relations,
         Guid collectionId,
         Guid sourceProjectId,
+        string? sourceProjectName,
         CancellationToken cancellationToken)
     {
         if (relations.ValueKind != JsonValueKind.Array)
@@ -580,7 +584,7 @@ public sealed class TfsReadClient : ITfsReadClient
                 continue;
             }
 
-            var targetProjectId = await ResolveRelationProjectIdAsync(url, collectionId, sourceProjectId, cancellationToken).ConfigureAwait(false);
+            var targetProjectId = await ResolveRelationProjectIdAsync(url, collectionId, sourceProjectId, sourceProjectName, cancellationToken).ConfigureAwait(false);
             if (targetProjectId == Guid.Empty)
             {
                 continue;
@@ -596,6 +600,7 @@ public sealed class TfsReadClient : ITfsReadClient
         string url,
         Guid collectionId,
         Guid sourceProjectId,
+        string? sourceProjectName,
         CancellationToken cancellationToken)
     {
         if (!TryGetRelationProjectToken(url, out var token) || token.Length == 0)
@@ -608,7 +613,8 @@ public sealed class TfsReadClient : ITfsReadClient
             return projectId;
         }
 
-        if (string.Equals(token, _options.Project, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(sourceProjectName) &&
+            string.Equals(token, sourceProjectName, StringComparison.OrdinalIgnoreCase))
         {
             return sourceProjectId;
         }
@@ -633,6 +639,14 @@ public sealed class TfsReadClient : ITfsReadClient
 
         _projectIds[token] = resolved;
         return resolved;
+    }
+
+    private void CacheSourceProjectName(string? projectName, Guid projectId)
+    {
+        if (!string.IsNullOrWhiteSpace(projectName) && projectId != Guid.Empty)
+        {
+            _projectIds.TryAdd(projectName, projectId);
+        }
     }
 
     private static bool TryGetRelationProjectToken(string url, out string token)

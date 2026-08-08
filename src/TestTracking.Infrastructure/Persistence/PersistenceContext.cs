@@ -282,6 +282,7 @@ public sealed class TrackingDbContext : DbContext
         run.Property(value => value.SanitizedError).HasMaxLength(500);
         run.Property(value => value.Counts).HasMaxLength(4000).IsRequired();
         run.Property(value => value.StageCompleted).IsRequired();
+        run.Property(value => value.StagedSnapshotId);
         run.Property(value => value.ConfiguredPlanIdsJson).HasMaxLength(2000).IsRequired();
         run.HasIndex(value => new { value.ConfigVersion, value.AttemptedAt })
             .HasDatabaseName("IX_SyncRuns_Config_AttemptedAt");

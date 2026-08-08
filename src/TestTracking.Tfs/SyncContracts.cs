@@ -235,7 +235,19 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
 
     public Task StageAsync(SyncStagingData staging, CancellationToken cancellationToken = default)
     {
-        lock (_gate) _staging[staging.RunId] = staging;
+        ArgumentNullException.ThrowIfNull(staging);
+        lock (_gate)
+        {
+            if (!_runs.TryGetValue(staging.RunId, out var run) ||
+                run.Status != SyncExecutionStatus.Running ||
+                run.ConfigVersion != staging.ConfigVersion)
+            {
+                throw new InvalidOperationException("The requested staging run is not active or has a different configuration.");
+            }
+
+            _staging[staging.RunId] = staging;
+        }
+
         return Task.CompletedTask;
     }
 
@@ -243,10 +255,7 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
     {
         lock (_gate)
         {
-            if (!_staging.TryGetValue(runId, out var staging) || staging.SnapshotId != snapshotId)
-            {
-                throw new InvalidOperationException("The requested staging snapshot does not exist.");
-            }
+            var staging = GetPublishableStaging(runId, snapshotId);
 
             _previous = _current;
             _current = new SyncSnapshot(
@@ -271,10 +280,7 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
     {
         lock (_gate)
         {
-            if (!_staging.TryGetValue(runId, out var staging) || staging.SnapshotId != snapshotId)
-            {
-                throw new InvalidOperationException("The requested staging snapshot does not exist.");
-            }
+            var staging = GetPublishableStaging(runId, snapshotId);
 
             _previous = _current;
             _current = new SyncSnapshot(staging.SnapshotId, staging.RunId, staging.ConfigVersion, DateTimeOffset.UtcNow,
@@ -312,11 +318,24 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
             var referencedRuns = _snapshots.Values.Select(value => value.RunId).ToHashSet();
             foreach (var run in _runs.Values.Where(run => run.AttemptedAt < now - TimeSpan.FromDays(180) && !referencedRuns.Contains(run.RunId)).ToArray())
             {
+                _staging.Remove(run.RunId);
                 _runs.Remove(run.RunId);
             }
         }
 
         return Task.CompletedTask;
+    }
+
+    private SyncStagingData GetPublishableStaging(Guid runId, Guid snapshotId)
+    {
+        if (!_runs.TryGetValue(runId, out var run) || run.Status != SyncExecutionStatus.Running ||
+            !_staging.TryGetValue(runId, out var staging) || staging.SnapshotId != snapshotId ||
+            staging.ConfigVersion != run.ConfigVersion)
+        {
+            throw new InvalidOperationException("The requested staging snapshot is not active.");
+        }
+
+        return staging;
     }
 }
 

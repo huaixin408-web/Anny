@@ -118,6 +118,57 @@ public sealed class ReadOnlyTfsClientTests
     }
 
     [Fact]
+    public async Task Resolves_relation_project_token_instead_of_assuming_configured_project()
+    {
+        var collection = Guid.NewGuid();
+        var sourceProject = Guid.NewGuid();
+        var targetProject = Guid.NewGuid();
+        var requests = new CapturingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal))
+            {
+                return Json(new { workItems = new[] { new { id = 10 } } });
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith("/workitemsbatch", StringComparison.Ordinal))
+            {
+                return Json(new
+                {
+                    value = new[]
+                    {
+                        new
+                        {
+                            id = 10,
+                            fields = new Dictionary<string, object?>
+                            {
+                                ["System.Title"] = "Story",
+                                ["System.TeamProject"] = "B",
+                            },
+                            relations = new[]
+                            {
+                                new { rel = "System.LinkTypes.TestedBy", url = $"https://tfs.local/A/_apis/wit/workItems/20" },
+                            },
+                        },
+                    },
+                });
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith("/_apis/projects/A", StringComparison.Ordinal))
+            {
+                return Json(new { id = targetProject });
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var http = new HttpClient(requests);
+        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "A", null));
+
+        var stories = await sut.QueryStoriesAsync([new TfsScope(collection, sourceProject, "Area", "Iteration")]);
+
+        Assert.Equal(targetProject, Assert.Single(Assert.Single(stories).DirectTestCaseLinks).ProjectId);
+    }
+
+    [Fact]
     public async Task Maps_completed_results_and_continuation_token()
     {
         var collection = Guid.NewGuid();

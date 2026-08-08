@@ -46,6 +46,12 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
     public async Task StageAsync(SyncStagingData staging, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(staging);
+        var run = await _context.SyncRuns.SingleAsync(value => value.RunId == staging.RunId, cancellationToken).ConfigureAwait(false);
+        if (run.Status != SyncRunStatus.Running || run.ConfigVersion != staging.ConfigVersion)
+        {
+            throw new InvalidOperationException("The requested staging run is not active or has a different configuration.");
+        }
+
         _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.SnapshotId == staging.SnapshotId));
         _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.SnapshotId == staging.SnapshotId));
         _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == staging.SnapshotId));
@@ -99,22 +105,28 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             });
         }
 
-        var run = await _context.SyncRuns.SingleAsync(value => value.RunId == staging.RunId, cancellationToken).ConfigureAwait(false);
         run.StageCompleted = true;
+        run.StagedSnapshotId = staging.SnapshotId;
         run.ConfiguredPlanIdsJson = JsonSerializer.Serialize(staging.ConfiguredPlans);
         await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task PublishAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken = default)
     {
-        var transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         try
         {
+            transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await PublishCoreAsync(runId, snapshotId, cancellationToken).ConfigureAwait(false);
             if (transaction is not null)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
+        }
+        catch
+        {
+            await RollbackAndClearAsync(transaction).ConfigureAwait(false);
+            throw;
         }
         finally
         {
@@ -127,10 +139,11 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
     public async Task PublishAndCompleteAsync(Guid runId, Guid snapshotId, SyncRunRecord completedRun, CancellationToken cancellationToken = default)
     {
-        var transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         try
         {
-            await PublishCoreAsync(runId, snapshotId, cancellationToken).ConfigureAwait(false);
+            transaction = await TryBeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await PublishCoreAsync(runId, snapshotId, cancellationToken, saveChanges: false).ConfigureAwait(false);
             var run = await _context.SyncRuns.SingleAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
             run.CompletedAt = completedRun.CompletedAt;
             run.Status = ToEntityStatus(completedRun.Status);
@@ -144,10 +157,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
         catch
         {
-            if (transaction is not null)
-            {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-            }
+            await RollbackAndClearAsync(transaction).ConfigureAwait(false);
             throw;
         }
         finally
@@ -159,12 +169,12 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         }
     }
 
-    private async Task PublishCoreAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken)
+    private async Task PublishCoreAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken, bool saveChanges = true)
     {
-        var run = await _context.SyncRuns.SingleOrDefaultAsync(value => value.RunId == runId && value.StageCompleted, cancellationToken).ConfigureAwait(false);
-        if (run is null)
+        var run = await _context.SyncRuns.SingleOrDefaultAsync(value => value.RunId == runId, cancellationToken).ConfigureAwait(false);
+        if (run is null || run.Status != SyncRunStatus.Running || !run.StageCompleted || run.StagedSnapshotId != snapshotId)
         {
-            throw new InvalidOperationException("The requested staging run has no completed staging marker.");
+            throw new InvalidOperationException("The requested staging snapshot is not active.");
         }
 
         var staging = await _context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -216,7 +226,12 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
         _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
         _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.SnapshotId == snapshotId && value.RunId == runId));
-        await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        run.StageCompleted = false;
+        run.StagedSnapshotId = null;
+        if (saveChanges)
+        {
+            await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public Task<SyncSnapshot?> GetCurrentAsync(CancellationToken cancellationToken = default) => LoadSnapshotAsync(true, cancellationToken);
@@ -236,6 +251,13 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
         var referencedRuns = await _context.PublishedSnapshots.Where(value => value.IsCurrent || value.IsPrevious).Select(value => value.RunId).ToListAsync(cancellationToken).ConfigureAwait(false);
         var oldRuns = await _context.SyncRuns.Where(value => value.AttemptedAt < now.AddDays(-180) && !referencedRuns.Contains(value.RunId)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var run in oldRuns)
+        {
+            _context.StagingStories.RemoveRange(_context.StagingStories.Where(value => value.RunId == run.RunId));
+            _context.StagingTestCases.RemoveRange(_context.StagingTestCases.Where(value => value.RunId == run.RunId));
+            _context.StagingStoryTestCaseLinks.RemoveRange(_context.StagingStoryTestCaseLinks.Where(value => value.RunId == run.RunId));
+            _context.StagingTestResults.RemoveRange(_context.StagingTestResults.Where(value => value.RunId == run.RunId));
+        }
         _context.SyncRuns.RemoveRange(oldRuns);
         await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -359,6 +381,21 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
         _context.PublishedStoryTestCaseLinks.RemoveRange(_context.PublishedStoryTestCaseLinks.Where(value => value.SnapshotId == snapshotId));
         _context.PublishedTestResults.RemoveRange(_context.PublishedTestResults.Where(value => value.SnapshotId == snapshotId));
         await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    private async Task RollbackAndClearAsync(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction)
+    {
+        try
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _context.ChangeTracker.Clear();
+        }
     }
 
     private static SyncRunStatus ToEntityStatus(SyncExecutionStatus status) => status switch

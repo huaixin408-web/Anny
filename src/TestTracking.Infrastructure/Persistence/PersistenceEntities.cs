@@ -209,6 +209,7 @@ public sealed class SyncRunEntity
     public DateTimeOffset? CompletedAt { get; set; }
     public SyncRunStatus Status { get; set; }
     public bool StageCompleted { get; set; }
+    public Guid? StagedSnapshotId { get; set; }
     public string ConfiguredPlanIdsJson { get; set; } = "[]";
     public string? SanitizedError { get; set; }
     public string Counts { get; set; } = "{}";

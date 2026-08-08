@@ -15,7 +15,7 @@ public sealed partial class TfsSnapshots : Migration
                 [ConfigVersion] uniqueidentifier NOT NULL,
                 [AttemptedAt] datetimeoffset NOT NULL,
                 [CompletedAt] datetimeoffset NULL,
-                [Status] nvarchar(32) NOT NULL, [StageCompleted] bit NOT NULL, [ConfiguredPlanIdsJson] nvarchar(2000) NOT NULL,
+                [Status] nvarchar(32) NOT NULL, [StageCompleted] bit NOT NULL, [StagedSnapshotId] uniqueidentifier NULL, [ConfiguredPlanIdsJson] nvarchar(2000) NOT NULL,
                 [SanitizedError] nvarchar(500) NULL,
                 [Counts] nvarchar(4000) NOT NULL,
                 CONSTRAINT [PK_SyncRuns] PRIMARY KEY ([RunId])
