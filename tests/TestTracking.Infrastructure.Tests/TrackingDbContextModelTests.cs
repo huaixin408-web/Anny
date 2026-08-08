@@ -57,6 +57,17 @@ public sealed class TrackingDbContextModelTests
     }
 
     [Fact]
+    public void Local_task_project_is_optional_for_independent_tasks()
+    {
+        using var context = TestContextFactory.Create();
+        var property = context.Model.FindEntityType(typeof(LocalTaskEntity))!
+            .FindProperty(nameof(LocalTaskEntity.ProjectId));
+
+        Assert.NotNull(property);
+        Assert.True(property!.IsNullable);
+    }
+
+    [Fact]
     public void Tag_factories_trim_and_use_case_insensitive_normalized_keys()
     {
         var taskId = Guid.NewGuid();

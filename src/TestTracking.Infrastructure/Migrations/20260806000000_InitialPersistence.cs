@@ -37,7 +37,7 @@ public sealed partial class InitialPersistence : Migration
                 [PlannedStart] date NULL,
                 [PlannedEnd] date NULL,
                 [Priority] int NULL,
-                [ProjectId] uniqueidentifier NOT NULL,
+                [ProjectId] uniqueidentifier NULL,
                 [LinkedStoryCollectionId] uniqueidentifier NULL,
                 [LinkedStoryProjectId] uniqueidentifier NULL,
                 [LinkedStoryWorkItemId] int NULL,

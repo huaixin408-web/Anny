@@ -15,7 +15,7 @@ public sealed class LocalTask
         Guid id,
         string title,
         string testOwnerId,
-        Guid projectId,
+        Guid? projectId,
         DateTimeOffset createdAt)
     {
         _readOnlyTags = _tags.AsReadOnly();
@@ -53,7 +53,7 @@ public sealed class LocalTask
 
     public int? Priority { get; private set; }
 
-    public Guid ProjectId { get; }
+    public Guid? ProjectId { get; private set; }
 
     public TfsStableKey? LinkedStoryKey { get; private set; }
 
@@ -77,9 +77,72 @@ public sealed class LocalTask
         Guid id,
         string title,
         string testOwnerId,
-        Guid projectId,
+        Guid? projectId,
         DateTimeOffset createdAt) =>
         new(id, title, testOwnerId, projectId, createdAt);
+
+    /// <summary>Reconstructs a persisted aggregate without replaying timestamps.</summary>
+    public static LocalTask Rehydrate(
+        Guid id,
+        string title,
+        string testOwnerId,
+        Guid? projectId,
+        WorkStatus status,
+        int percentComplete,
+        int previousNonCompletedPercent,
+        DateOnly? plannedStart,
+        DateOnly? plannedEnd,
+        int? priority,
+        TfsStableKey? linkedStoryKey,
+        IEnumerable<string> tags,
+        string? currentBlockReason,
+        string? notes,
+        DateTimeOffset? completedAt,
+        DateTimeOffset? cancelledAt,
+        DateTimeOffset lastHumanUpdatedAt,
+        bool isDeleted)
+    {
+        if (!Enum.IsDefined(status)) throw new ArgumentOutOfRangeException(nameof(status));
+        if (percentComplete is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percentComplete));
+        if (previousNonCompletedPercent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(previousNonCompletedPercent));
+        if (status == WorkStatus.Completed && percentComplete != 100)
+        {
+            throw new InvalidOperationException("A completed task must remain at 100 percent.");
+        }
+        if (status != WorkStatus.Blocked && currentBlockReason is not null)
+        {
+            throw new InvalidOperationException("Only a blocked task can have a current block reason.");
+        }
+        if (linkedStoryKey is not null && projectId != linkedStoryKey.ProjectId)
+        {
+            throw new InvalidOperationException("A linked story requires the task project to match the story project.");
+        }
+
+        _ = TaskTimelineData.Create(status, plannedStart, plannedEnd, lastHumanUpdatedAt, completedAt, cancelledAt, isDeleted);
+        var task = new LocalTask(id, title, testOwnerId, projectId, lastHumanUpdatedAt)
+        {
+            Status = status,
+            PercentComplete = percentComplete,
+            PreviousNonCompletedPercent = previousNonCompletedPercent,
+            PlannedStart = plannedStart,
+            PlannedEnd = plannedEnd,
+            Priority = priority,
+            LinkedStoryKey = linkedStoryKey,
+            CurrentBlockReason = currentBlockReason,
+            Notes = notes,
+            CompletedAt = completedAt,
+            CancelledAt = cancelledAt,
+            IsDeleted = isDeleted,
+        };
+        task._tags.Clear();
+        task._tags.AddRange(NormalizeTags(tags));
+        if (status == WorkStatus.Blocked && string.IsNullOrWhiteSpace(currentBlockReason))
+        {
+            throw new InvalidOperationException("A persisted blocked task requires a block reason.");
+        }
+
+        return task;
+    }
 
     public void Rename(string title, DateTimeOffset updatedAt)
     {
@@ -249,6 +312,7 @@ public sealed class LocalTask
         EnsureHumanUpdateIsChronological(updatedAt);
         ArgumentNullException.ThrowIfNull(storyKey);
         LinkedStoryKey = storyKey;
+        ProjectId = storyKey.ProjectId;
         Touch(updatedAt);
     }
 
@@ -308,6 +372,21 @@ public sealed class LocalTask
         }
 
         return trimmed;
+    }
+
+    private static IReadOnlyList<string> NormalizeTags(IEnumerable<string> tags)
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+        var normalized = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tag in tags)
+        {
+            var value = RequiredText(tag, MaximumTagLength, nameof(tags));
+            if (seen.Add(value)) normalized.Add(value);
+        }
+
+        if (normalized.Count > MaximumTagCount) throw new ArgumentException($"A task can have at most {MaximumTagCount} tags.", nameof(tags));
+        return normalized;
     }
 
     private static string RequiredIdentity(string value, string parameterName)

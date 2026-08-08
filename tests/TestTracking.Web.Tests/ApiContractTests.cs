@@ -1,0 +1,188 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using TestTracking.Application.Queries;
+using TestTracking.Web;
+using TestTracking.Web.Controllers;
+
+namespace TestTracking.Web.Tests;
+
+public sealed class ApiContractTests
+{
+    [Fact]
+    public void Mutating_endpoints_require_antiforgery_and_restore_requires_admin_policy()
+    {
+        var create = typeof(TasksController).GetMethod(nameof(TasksController.Create))!;
+        var restore = typeof(TasksController).GetMethod(nameof(TasksController.Restore))!;
+
+        Assert.NotNull(create.GetCustomAttributes(typeof(ValidateAntiForgeryTokenAttribute), inherit: true).SingleOrDefault());
+        var authorization = restore.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).Cast<AuthorizeAttribute>().Single();
+        Assert.Equal(AuthorizationPolicies.Admin, authorization.Policy);
+    }
+
+    [Fact]
+    public async Task Production_without_authentication_returns_401()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/api/dashboard");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Member_cannot_restore_but_admin_can_reach_restore_policy()
+    {
+        using var factory = new ApiFactory();
+        using var member = factory.CreateClient();
+        member.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        var forbidden = await member.PostAsJsonAsync($"/api/tasks/{Guid.NewGuid():D}/restore", new { rowVersion = "AQ==" });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        using var admin = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        admin.DefaultRequestHeaders.Add("X-Test-User", "admin-1");
+        admin.DefaultRequestHeaders.Add("X-Test-Role", "Admin");
+        var token = await GetCsrfTokenAsync(admin);
+        var create = await PostWithCsrfAsync(admin, "/api/tasks", new { title = "Restore me", testOwnerId = "u1" }, token);
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        var created = await create.Content.ReadFromJsonAsync<JsonElement>();
+        var id = created.GetProperty("stableId").GetString();
+        var rowVersion = created.GetProperty("rowVersion").GetString();
+        var restore = new HttpRequestMessage(HttpMethod.Post, $"/api/tasks/{id}/restore")
+        {
+            Content = JsonContent.Create(new { rowVersion }),
+        };
+        restore.Headers.Add("X-CSRF-TOKEN", token);
+        var restored = await admin.SendAsync(restore);
+        Assert.Equal(HttpStatusCode.NoContent, restored.StatusCode);
+    }
+
+    [Fact]
+    public async Task Mutations_without_csrf_are_rejected_with_400()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+
+        var response = await client.PostAsJsonAsync("/api/tasks", new { title = "No token", testOwnerId = "u1" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("blocked")]
+    public async Task Create_validation_returns_rfc7807_400(string mode)
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        var token = await GetCsrfTokenAsync(client);
+        object body = mode.Length == 0
+            ? new { title = "", testOwnerId = "u1" }
+            : new { title = "Blocked", testOwnerId = "u1", status = "Blocked" };
+        var response = await PostWithCsrfAsync(client, "/api/tasks", body, token);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("application/problem+json", response.Content.Headers.ContentType?.MediaType ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Invalid_date_range_returns_400()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        var token = await GetCsrfTokenAsync(client);
+        var response = await PostWithCsrfAsync(client, "/api/tasks", new
+        {
+            title = "Dates",
+            testOwnerId = "u1",
+            plannedStart = "2026-08-10",
+            plannedEnd = "2026-08-09",
+        }, token);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Stale_row_version_returns_409()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        var token = await GetCsrfTokenAsync(client);
+        var create = await PostWithCsrfAsync(client, "/api/tasks", new { title = "Concurrency", testOwnerId = "u1" }, token);
+        var created = await create.Content.ReadFromJsonAsync<JsonElement>();
+        var id = created.GetProperty("stableId").GetString();
+        var rowVersion = created.GetProperty("rowVersion").GetString();
+        var first = await PutWithCsrfAsync(client, $"/api/tasks/{id}", new { rowVersion, title = "First" }, token);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var stale = await PutWithCsrfAsync(client, $"/api/tasks/{id}", new { rowVersion, title = "Stale" }, token);
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+    }
+
+    [Fact]
+    public async Task Dashboard_uses_fake_rows_and_applies_filter()
+    {
+        using var factory = new ApiFactory();
+        var project = Guid.NewGuid();
+        factory.Store.Replace([
+            new UnifiedTaskRow { Source = TaskSource.Local, StableId = "one", Title = "One", ProjectId = project, TestOwnerId = "u1", Status = TestTracking.Domain.WorkStatus.InProgress },
+            new UnifiedTaskRow { Source = TaskSource.Local, StableId = "two", Title = "Two", ProjectId = Guid.NewGuid(), TestOwnerId = "u2", Status = TestTracking.Domain.WorkStatus.InProgress },
+        ]);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+
+        var response = await client.GetAsync($"/api/dashboard?projectId={project:D}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Single(payload.GetProperty("tasks").EnumerateArray());
+        Assert.Equal("one", payload.GetProperty("tasks")[0].GetProperty("stableId").GetString());
+    }
+
+    private static async Task<string> GetCsrfTokenAsync(HttpClient client)
+    {
+        var response = await client.GetAsync("/api/test/antiforgery-token");
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+    }
+
+    private static async Task<HttpResponseMessage> PostWithCsrfAsync(HttpClient client, string uri, object body, string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = JsonContent.Create(body) };
+        request.Headers.Add("X-CSRF-TOKEN", token);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> PutWithCsrfAsync(HttpClient client, string uri, object body, string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, uri) { Content = JsonContent.Create(body) };
+        request.Headers.Add("X-CSRF-TOKEN", token);
+        return await client.SendAsync(request);
+    }
+}
+
+internal sealed class ApiFactory : WebApplicationFactory<Program>
+{
+    public InMemoryUnifiedTaskReadStore Store => Services.GetRequiredService<InMemoryUnifiedTaskReadStore>();
+
+    protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.UseSetting("UseInMemoryDemo", "true");
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["UseInMemoryDemo"] = "true",
+        }));
+    }
+}

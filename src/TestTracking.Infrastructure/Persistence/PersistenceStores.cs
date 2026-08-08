@@ -149,6 +149,7 @@ public sealed class LocalTaskStore
         current.PlannedStart = requested.PlannedStart;
         current.PlannedEnd = requested.PlannedEnd;
         current.Priority = requested.Priority;
+        current.ProjectId = requested.ProjectId;
         current.LinkedStoryCollectionId = requested.LinkedStoryCollectionId;
         current.LinkedStoryProjectId = requested.LinkedStoryProjectId;
         current.LinkedStoryWorkItemId = requested.LinkedStoryWorkItemId;

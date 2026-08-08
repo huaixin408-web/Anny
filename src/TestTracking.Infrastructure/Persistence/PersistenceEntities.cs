@@ -29,7 +29,7 @@ public sealed class LocalTaskEntity
     public DateOnly? PlannedStart { get; set; }
     public DateOnly? PlannedEnd { get; set; }
     public int? Priority { get; set; }
-    public Guid ProjectId { get; init; }
+    public Guid? ProjectId { get; set; }
     public Guid? LinkedStoryCollectionId { get; set; }
     public Guid? LinkedStoryProjectId { get; set; }
     public int? LinkedStoryWorkItemId { get; set; }

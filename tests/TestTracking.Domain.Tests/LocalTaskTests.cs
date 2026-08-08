@@ -42,6 +42,14 @@ public sealed class LocalTaskTests
     }
 
     [Fact]
+    public void Independent_local_task_can_have_no_project_until_linked()
+    {
+        var task = LocalTask.Create(Guid.NewGuid(), "Verify payment", "SID-123", null, Now);
+
+        Assert.Null(task.ProjectId);
+    }
+
+    [Fact]
     public void Owner_identity_is_not_subject_to_the_title_length_limit()
     {
         var longIdentity = new string('s', 300);
@@ -285,6 +293,7 @@ public sealed class LocalTaskTests
         task.LinkStory(key, Now);
 
         Assert.Equal(key, task.LinkedStoryKey);
+        Assert.Equal(key.ProjectId, task.ProjectId);
     }
 
     [Fact]
