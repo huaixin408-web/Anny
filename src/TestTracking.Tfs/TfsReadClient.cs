@@ -8,23 +8,28 @@ using TestTracking.Domain;
 
 namespace TestTracking.Tfs;
 
-public sealed class TfsReadClient : ITfsReadClient
+public sealed class TfsReadClient : ITfsReadClient, IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
     private readonly TfsConnectionOptions _options;
     private readonly ReadOnlyRequestPolicy _policy;
     private readonly TfsWiqlBuilder _wiqlBuilder;
     private readonly ConcurrentDictionary<string, Guid> _projectIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _listPageSize;
+    private readonly int _maxPageCount;
 
     public TfsReadClient(
-        HttpClient httpClient,
+        HttpMessageHandler handler,
         TfsConnectionOptions options,
         ReadOnlyRequestPolicy? policy = null,
         TfsWiqlBuilder? wiqlBuilder = null,
-        int listPageSize = 200)
+        int listPageSize = 200,
+        int maxPageCount = 1000)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        ArgumentNullException.ThrowIfNull(handler);
+        _httpClient = new HttpClient(handler, disposeHandler: false);
+        _ownsHttpClient = true;
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _policy = policy ?? new ReadOnlyRequestPolicy();
         _wiqlBuilder = wiqlBuilder ?? new TfsWiqlBuilder();
@@ -33,6 +38,62 @@ public sealed class TfsReadClient : ITfsReadClient
             throw new ArgumentOutOfRangeException(nameof(listPageSize), "List page size must be between 1 and 200.");
         }
         _listPageSize = listPageSize;
+        if (maxPageCount is < 1 or > 100_000)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxPageCount), "Maximum page count must be between 1 and 100000.");
+        }
+        _maxPageCount = maxPageCount;
+    }
+
+    private TfsReadClient(
+        HttpClient httpClient,
+        TfsConnectionOptions options,
+        ReadOnlyRequestPolicy? policy,
+        TfsWiqlBuilder? wiqlBuilder,
+        int listPageSize,
+        int maxPageCount)
+    {
+        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        _ownsHttpClient = true;
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _policy = policy ?? new ReadOnlyRequestPolicy();
+        _wiqlBuilder = wiqlBuilder ?? new TfsWiqlBuilder();
+        if (listPageSize is < 1 or > 200)
+        {
+            throw new ArgumentOutOfRangeException(nameof(listPageSize), "List page size must be between 1 and 200.");
+        }
+        _listPageSize = listPageSize;
+        if (maxPageCount is < 1 or > 100_000)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxPageCount), "Maximum page count must be between 1 and 100000.");
+        }
+        _maxPageCount = maxPageCount;
+    }
+
+    public static TfsReadClient Create(
+        TfsConnectionOptions options,
+        ReadOnlyRequestPolicy? policy = null,
+        TfsWiqlBuilder? wiqlBuilder = null,
+        int listPageSize = 200,
+        int maxPageCount = 1000)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        return new TfsReadClient(
+            new HttpClient(handler, disposeHandler: true),
+            options,
+            policy,
+            wiqlBuilder,
+            listPageSize,
+            maxPageCount);
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
     }
 
     public Task<TfsCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default) => ProbeCapabilities(cancellationToken);
@@ -127,9 +188,17 @@ public sealed class TfsReadClient : ITfsReadClient
                 true,
                 missing);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_TIMEOUT", ["probe"]);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException)
         {
             return TfsCapabilities.Unsupported("CAPABILITY_PROBE_FAILED", ["probe"]);
+        }
+        catch (TfsProtocolException)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_PROTOCOL", ["probe"]);
         }
     }
 
@@ -161,9 +230,17 @@ public sealed class TfsReadClient : ITfsReadClient
                 missing.Add("connectionData");
             }
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException || exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_TIMEOUT", ["connectionData"]);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException)
         {
             missing.Add("connectionData");
+        }
+        catch (TfsProtocolException)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_PROTOCOL", ["connectionData"]);
         }
 
         if (!IsSupportedServerVersion(serverVersion))
@@ -171,9 +248,11 @@ public sealed class TfsReadClient : ITfsReadClient
             missing.Add("server-version");
         }
 
-        var workItemsAvailable = true;
-        foreach (var scope in configuration.Scopes)
+        try
         {
+            var workItemsAvailable = true;
+            foreach (var scope in configuration.Scopes)
+            {
             var scopePrefix = $"scope:{scope.ScopeId}";
             var wiqlIds = await ProbeWiqlIdsAsync(scope, $"{scopePrefix}:wiql", missing, cancellationToken).ConfigureAwait(false);
             if (wiqlIds is null)
@@ -205,12 +284,12 @@ public sealed class TfsReadClient : ITfsReadClient
                 $"{scopePrefix}:iterations",
                 missing,
                 cancellationToken).ConfigureAwait(false);
-        }
+            }
 
-        var plansAvailable = true;
-        var runsAvailable = true;
-        foreach (var plan in configuration.TestPlans.Distinct())
-        {
+            var plansAvailable = true;
+            var runsAvailable = true;
+            foreach (var plan in configuration.TestPlans.Distinct())
+            {
             var planPrefix = $"plan:{plan.PlanId}";
             plansAvailable &= await ProbeEndpointAsync(
                 HttpMethod.Get,
@@ -231,16 +310,25 @@ public sealed class TfsReadClient : ITfsReadClient
                     missing,
                     cancellationToken).ConfigureAwait(false);
             }
-        }
+            }
 
-        return new TfsCapabilities(
-            missing.Count == 0,
-            SanitizeVersion(serverVersion),
-            workItemsAvailable,
-            plansAvailable,
-            runsAvailable,
-            true,
-            missing);
+            return new TfsCapabilities(
+                missing.Count == 0,
+                SanitizeVersion(serverVersion),
+                workItemsAvailable,
+                plansAvailable,
+                runsAvailable,
+                true,
+                missing);
+        }
+        catch (TfsTimeoutException)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_TIMEOUT", ["probe"]);
+        }
+        catch (TfsProtocolException)
+        {
+            return TfsCapabilities.Unsupported("CAPABILITY_PROTOCOL", ["probe"]);
+        }
     }
 
     public async Task<IReadOnlyList<TfsStory>> QueryStories(
@@ -431,11 +519,14 @@ public sealed class TfsReadClient : ITfsReadClient
 
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        var attributes = document.RootElement.TryGetProperty("attributes", out var attr) ? attr : default;
+        var root = RequireObject(document.RootElement, "iteration");
+        var attributes = root.TryGetProperty("attributes", out var attr)
+            ? RequireObject(attr, "iteration.attributes")
+            : (JsonElement?)null;
         return new TfsIterationDates(
-            GetString(document.RootElement, "path") ?? scope.IterationPath,
-            ParseDateOnly(GetString(attributes, "startDate")),
-            ParseDateOnly(GetString(attributes, "finishDate")));
+            GetString(root, "path") ?? scope.IterationPath,
+            ParseDateOnly(attributes is null ? null : GetString(attributes.Value, "startDate")),
+            ParseDateOnly(attributes is null ? null : GetString(attributes.Value, "finishDate")));
     }
 
     private async IAsyncEnumerable<int> QueryWiqlIdsAsync(
@@ -448,9 +539,9 @@ public sealed class TfsReadClient : ITfsReadClient
         var pageCount = 0;
         while (true)
         {
-            if (++pageCount > 1000)
+            if (++pageCount > _maxPageCount)
             {
-                throw new InvalidOperationException("WIQL continuation exceeded the maximum page count.");
+                throw new TfsProtocolException("WIQL continuation exceeded the maximum page count.");
             }
 
             var suffix = continuation is null ? string.Empty : "&continuationToken=" + Uri.EscapeDataString(continuation);
@@ -458,15 +549,13 @@ public sealed class TfsReadClient : ITfsReadClient
             using var response = await SendPostJsonAsync(uri, new { query }, cancellationToken).ConfigureAwait(false);
             await EnsureSuccessAsync(response).ConfigureAwait(false);
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            if (document.RootElement.TryGetProperty("workItems", out var values))
+            var values = RequireArrayProperty(document.RootElement, "workItems", "WIQL");
+            foreach (var value in values.EnumerateArray())
             {
-                foreach (var value in values.EnumerateArray())
+                var id = GetInt(value, "id");
+                if (id > 0)
                 {
-                    var id = GetInt(value, "id");
-                    if (id > 0)
-                    {
-                        yield return id;
-                    }
+                    yield return id;
                 }
             }
 
@@ -479,7 +568,7 @@ public sealed class TfsReadClient : ITfsReadClient
 
             if (!seenTokens.Add(continuation))
             {
-                throw new InvalidOperationException("WIQL continuation token repeated.");
+                throw new TfsProtocolException("WIQL continuation token repeated.");
             }
         }
     }
@@ -506,7 +595,7 @@ public sealed class TfsReadClient : ITfsReadClient
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
         var raw = new List<RawWorkItem>();
-        foreach (var value in ReadArray(document.RootElement))
+        foreach (var value in ReadArray(document.RootElement, "workitemsbatch"))
         {
             var id = GetInt(value, "id");
             if (id <= 0)
@@ -532,17 +621,23 @@ public sealed class TfsReadClient : ITfsReadClient
     {
         var skip = 0;
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
+        var pageCount = 0;
         while (true)
         {
+            if (++pageCount > _maxPageCount)
+            {
+                throw new TfsProtocolException($"TFS list endpoint exceeded the maximum page count ({_maxPageCount}).");
+            }
+
             var pageUri = AddQuery(AddQuery(firstUri, "$skip", skip.ToString(CultureInfo.InvariantCulture)), "$top", _listPageSize.ToString(CultureInfo.InvariantCulture));
             using var response = await SendGetAsync(pageUri, cancellationToken).ConfigureAwait(false);
             await EnsureSuccessAsync(response).ConfigureAwait(false);
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            var values = ReadArray(document.RootElement);
+            var values = ReadArray(document.RootElement, firstUri.AbsolutePath);
             var fingerprint = string.Join('|', values.Select(value => value.GetRawText()));
-            if (!fingerprints.Add(fingerprint) && values.Count >= _listPageSize)
+            if (!fingerprints.Add(fingerprint))
             {
-                yield break;
+                throw new TfsProtocolException($"TFS list endpoint repeated page {pageCount}.");
             }
 
             foreach (var value in values)
@@ -556,9 +651,9 @@ public sealed class TfsReadClient : ITfsReadClient
             }
 
             skip += _listPageSize;
-            if (skip > 1_000_000)
+            if (pageCount >= _maxPageCount)
             {
-                yield break;
+                throw new TfsProtocolException($"TFS list endpoint exceeded the maximum page count ({_maxPageCount}).");
             }
         }
     }
@@ -569,24 +664,37 @@ public sealed class TfsReadClient : ITfsReadClient
     {
         var next = firstUri;
         var seenTokens = new HashSet<string>(StringComparer.Ordinal);
+        var pageCount = 0;
         do
         {
+            if (++pageCount > _maxPageCount)
+            {
+                throw new TfsProtocolException($"TFS continuation endpoint exceeded the maximum page count ({_maxPageCount}).");
+            }
+
             using var response = await SendGetAsync(next, cancellationToken).ConfigureAwait(false);
             await EnsureSuccessAsync(response).ConfigureAwait(false);
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            if (document.RootElement.TryGetProperty("value", out var values))
+            var values = RequireArrayProperty(document.RootElement, "value", firstUri.AbsolutePath);
+            foreach (var value in values.EnumerateArray())
             {
-                foreach (var value in values.EnumerateArray())
-                {
-                    yield return value.Clone();
-                }
+                yield return value.Clone();
             }
 
             var continuation = GetString(document.RootElement, "continuationToken") ??
                                GetHeader(response, "x-ms-continuationtoken");
-            next = string.IsNullOrWhiteSpace(continuation) || !seenTokens.Add(continuation)
-                ? null!
-                : AddQuery(firstUri, "continuationToken", continuation);
+            if (string.IsNullOrWhiteSpace(continuation))
+            {
+                next = null!;
+            }
+            else if (!seenTokens.Add(continuation))
+            {
+                throw new TfsProtocolException("TFS continuation token repeated.");
+            }
+            else
+            {
+                next = AddQuery(firstUri, "continuationToken", continuation);
+            }
         }
         while (next is not null);
     }
@@ -618,8 +726,9 @@ public sealed class TfsReadClient : ITfsReadClient
         catch (HttpRequestException)
         {
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            throw new TfsTimeoutException();
         }
 
         missing.Add(missingKey);
@@ -645,16 +754,7 @@ public sealed class TfsReadClient : ITfsReadClient
             }
 
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            if (!document.RootElement.TryGetProperty("workItems", out var values))
-            {
-                return [];
-            }
-
-            if (values.ValueKind != JsonValueKind.Array)
-            {
-                missing.Add(missingKey);
-                return null;
-            }
+            var values = RequireArrayProperty(document.RootElement, "workItems", "WIQL capability probe");
 
             return values.EnumerateArray()
                 .Select(value => GetInt(value, "id"))
@@ -668,8 +768,9 @@ public sealed class TfsReadClient : ITfsReadClient
         catch (JsonException)
         {
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            throw new TfsTimeoutException();
         }
 
         missing.Add(missingKey);
@@ -694,7 +795,7 @@ public sealed class TfsReadClient : ITfsReadClient
             }
 
             using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            var values = ReadArray(document.RootElement);
+            var values = ReadArray(document.RootElement, "test-runs capability probe");
             var runId = values
                 .Select(value => GetInt(value, "id"))
                 .FirstOrDefault(value => value > 0);
@@ -706,8 +807,9 @@ public sealed class TfsReadClient : ITfsReadClient
         catch (JsonException)
         {
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            throw new TfsTimeoutException();
         }
 
         missing.Add(missingKey);
@@ -720,7 +822,7 @@ public sealed class TfsReadClient : ITfsReadClient
         HttpContent? content,
         CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(method, uri) { Content = content };
+        using var request = new HttpRequestMessage(method, uri) { Content = content };
         _policy.EnsureAllowed(request);
         return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
@@ -778,26 +880,39 @@ public sealed class TfsReadClient : ITfsReadClient
         return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    private static IReadOnlyList<JsonElement> ReadArray(JsonElement root)
+    private static JsonElement RequireObject(JsonElement root, string endpoint)
     {
-        if (root.ValueKind == JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object)
         {
-            return root.EnumerateArray().Select(value => value.Clone()).ToArray();
+            throw new TfsProtocolException($"TFS {endpoint} response root must be an object.");
         }
 
-        if (root.TryGetProperty("value", out var values) && values.ValueKind == JsonValueKind.Array)
+        return root;
+    }
+
+    private static JsonElement RequireArrayProperty(JsonElement root, string property, string endpoint)
+    {
+        RequireObject(root, endpoint);
+        if (!root.TryGetProperty(property, out var values) || values.ValueKind != JsonValueKind.Array)
         {
-            return values.EnumerateArray().Select(value => value.Clone()).ToArray();
+            throw new TfsProtocolException($"TFS {endpoint} response must contain array '{property}'.");
         }
 
-        return [];
+        return values;
+    }
+
+    private static IReadOnlyList<JsonElement> ReadArray(JsonElement root, string endpoint)
+    {
+        var values = RequireArrayProperty(root, "value", endpoint);
+        return values.EnumerateArray().Select(value => value.Clone()).ToArray();
     }
 
     private static IReadOnlyDictionary<string, object?> ReadFields(JsonElement value)
     {
+        RequireObject(value, "work item");
         if (!value.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object)
         {
-            return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            throw new TfsProtocolException("TFS work item must contain object 'fields'.");
         }
 
         return fields.EnumerateObject().ToDictionary(property => property.Name, property => ToObject(property.Value), StringComparer.OrdinalIgnoreCase);
@@ -950,6 +1065,7 @@ public sealed class TfsReadClient : ITfsReadClient
 
     private static string? GetString(JsonElement value, string property, string? nestedProperty = null)
     {
+        RequireObject(value, property);
         if (!value.TryGetProperty(property, out var propertyValue))
         {
             return null;
@@ -957,7 +1073,27 @@ public sealed class TfsReadClient : ITfsReadClient
 
         if (nestedProperty is not null && propertyValue.ValueKind == JsonValueKind.Object)
         {
-            return propertyValue.TryGetProperty(nestedProperty, out var nested) ? nested.ToString() : null;
+            if (!propertyValue.TryGetProperty(nestedProperty, out var nested))
+            {
+                return null;
+            }
+
+            if (nested.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                throw new TfsProtocolException($"TFS property '{property}.{nestedProperty}' must be scalar.");
+            }
+
+            return nested.ValueKind == JsonValueKind.Null ? null : nested.ToString();
+        }
+
+        if (nestedProperty is not null)
+        {
+            throw new TfsProtocolException($"TFS property '{property}' must be an object.");
+        }
+
+        if (propertyValue.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+        {
+            throw new TfsProtocolException($"TFS property '{property}' must be scalar.");
         }
 
         return propertyValue.ValueKind == JsonValueKind.Null ? null : propertyValue.ToString();
@@ -999,7 +1135,7 @@ public sealed class TfsReadClient : ITfsReadClient
         response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
 
     private static string? TryGetString(JsonElement value, string property) =>
-        value.TryGetProperty(property, out var propertyValue) ? propertyValue.ToString() : null;
+        RequireObject(value, property).TryGetProperty(property, out var propertyValue) ? propertyValue.ToString() : null;
 
     private static string? SanitizeVersion(string? value) =>
         value is null ? null : new string(value.Where(character => char.IsLetterOrDigit(character) || character is '.' or '-' or '_').ToArray());

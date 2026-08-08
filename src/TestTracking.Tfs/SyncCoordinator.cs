@@ -54,6 +54,11 @@ public sealed class SyncCoordinator
             var capabilities = await _client.ProbeCapabilities(configuration, cancellationToken).ConfigureAwait(false);
             if (!capabilities.IsSupported)
             {
+                if (string.Equals(capabilities.ErrorCode, "CAPABILITY_TIMEOUT", StringComparison.Ordinal))
+                {
+                    throw new TfsTimeoutException("Capability probe timed out.");
+                }
+
                 throw new SyncStageException("CAPABILITIES");
             }
 
@@ -134,18 +139,51 @@ public sealed class SyncCoordinator
             {
                 await _store.CleanupAsync(_now(), cancellationToken).ConfigureAwait(false);
             }
-            catch
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 // Maintenance cleanup is deliberately best effort after publication.
             }
 
             return new SyncRunResult(runId, SyncExecutionStatus.Succeeded, configuration.ConfigVersion, snapshotId, null, counts);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            var cancelled = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Cancelled };
+            try
+            {
+                await _store.CompleteRunAsync(cancelled, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Cancellation is propagated even if best-effort run bookkeeping cannot complete.
+            }
+
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            var timedOut = running with
+            {
+                CompletedAt = _now(),
+                Status = SyncExecutionStatus.Failed,
+                SanitizedError = TfsErrorSanitizer.Sanitize("SYNC", new TfsTimeoutException()),
+            };
+            try
+            {
+                await _store.CompleteRunAsync(timedOut, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Preserve the timeout result even if failure bookkeeping itself is unavailable.
+            }
+
+            return new SyncRunResult(runId, SyncExecutionStatus.Failed, configuration.ConfigVersion, null, timedOut.SanitizedError, counts);
+        }
+        catch (Exception exception)
         {
             var sanitized = TfsErrorSanitizer.Sanitize("SYNC", exception);
             var failed = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Failed, SanitizedError = sanitized };
-            await _store.CompleteRunAsync(failed, cancellationToken).ConfigureAwait(false);
+            await _store.CompleteRunAsync(failed, CancellationToken.None).ConfigureAwait(false);
             return new SyncRunResult(runId, SyncExecutionStatus.Failed, configuration.ConfigVersion, null, sanitized, counts);
         }
         finally

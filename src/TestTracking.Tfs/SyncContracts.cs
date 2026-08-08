@@ -50,6 +50,7 @@ public enum SyncExecutionStatus
     Succeeded,
     Failed,
     Skipped,
+    Cancelled,
 }
 
 public sealed record SyncRunRecord(
@@ -347,6 +348,7 @@ public static class TfsErrorSanitizer
         ArgumentNullException.ThrowIfNull(exception);
         var errorCode = exception switch
         {
+            TfsTimeoutException or TimeoutException => "TIMEOUT",
             HttpRequestException => "HTTP",
             JsonException => "JSON",
             TaskCanceledException => "TIMEOUT",

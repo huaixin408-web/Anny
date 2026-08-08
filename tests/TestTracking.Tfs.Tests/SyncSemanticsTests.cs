@@ -104,8 +104,7 @@ public sealed class SyncSemanticsTests
             }
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
-        using var http = new HttpClient(handler);
-        var client = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+        var client = new TfsReadClient(handler, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
 
         var capabilities = await client.ProbeCapabilities();
 

@@ -77,16 +77,44 @@ public sealed class SyncCoordinatorTests
         Assert.True(Assert.Single(current.Stories).IsHistorical);
     }
 
+    [Fact]
+    public async Task Caller_cancellation_completes_run_as_cancelled_and_rethrows()
+    {
+        var store = new InMemorySyncSnapshotStore();
+        var coordinator = new SyncCoordinator(new CancellationReadClient(), new InMemorySyncLeaseProvider(), store);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator.RunAsync(Configuration(), cancellation.Token));
+
+        Assert.Equal(SyncExecutionStatus.Cancelled, Assert.Single(store.Runs).Status);
+        Assert.Null(await store.GetCurrentAsync());
+    }
+
+    [Fact]
+    public async Task Http_timeout_completes_run_as_failed_without_publishing()
+    {
+        var store = new InMemorySyncSnapshotStore();
+        var coordinator = new SyncCoordinator(new TimeoutReadClient(), new InMemorySyncLeaseProvider(), store);
+
+        var result = await coordinator.RunAsync(Configuration());
+
+        Assert.Equal(SyncExecutionStatus.Failed, result.Status);
+        Assert.Equal("SYNC_TIMEOUT", result.SanitizedError);
+        Assert.Equal(SyncExecutionStatus.Failed, Assert.Single(store.Runs).Status);
+        Assert.Null(await store.GetCurrentAsync());
+    }
+
     private static TfsSyncConfiguration Configuration() => new(
         Guid.NewGuid(),
         [new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")],
         []);
 
-    private sealed class FakeReadClient : ITfsReadClient
+    private class FakeReadClient : ITfsReadClient
     {
         public bool ThrowOnQuery { get; init; }
-        public Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) => Task.FromResult(new TfsCapabilities(true, "2022", true, true, true, true, []));
-        public Task<IReadOnlyList<TfsStory>> QueryStories(IReadOnlyCollection<TfsScope> scopes, CancellationToken cancellationToken = default)
+        public virtual Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) => Task.FromResult(new TfsCapabilities(true, "2022", true, true, true, true, []));
+        public virtual Task<IReadOnlyList<TfsStory>> QueryStories(IReadOnlyCollection<TfsScope> scopes, CancellationToken cancellationToken = default)
         {
             if (ThrowOnQuery) throw new HttpRequestException("https://secret.example/?token=authorization");
             var scope = scopes.Single();
@@ -168,5 +196,17 @@ public sealed class SyncCoordinatorTests
             Task.FromResult<IReadOnlyList<TfsTestResult>>([new TfsTestResult(_testCase, plan.PlanId, 100, TestOutcome.Passed, DateTimeOffset.UtcNow, 42)]);
 
         public Task<TfsIterationDates?> GetIterationDates(TfsScope scope, CancellationToken cancellationToken = default) => Task.FromResult<TfsIterationDates?>(null);
+    }
+
+    private sealed class CancellationReadClient : FakeReadClient
+    {
+        public override Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) =>
+            Task.FromException<TfsCapabilities>(new OperationCanceledException(cancellationToken));
+    }
+
+    private sealed class TimeoutReadClient : FakeReadClient
+    {
+        public override Task<TfsCapabilities> ProbeCapabilities(CancellationToken cancellationToken = default) =>
+            Task.FromException<TfsCapabilities>(new TaskCanceledException("simulated timeout"));
     }
 }

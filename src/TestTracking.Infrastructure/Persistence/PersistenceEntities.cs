@@ -199,6 +199,7 @@ public enum SyncRunStatus
     Succeeded,
     Failed,
     Skipped,
+    Cancelled,
 }
 
 public sealed class SyncRunEntity

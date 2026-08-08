@@ -31,8 +31,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return Json(new { value = Array.Empty<object>() });
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
 
         await sut.ProbeCapabilities();
 
@@ -48,8 +47,7 @@ public sealed class ReadOnlyTfsClientTests
         var requests = new CapturingHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal)
             ? Json(new { workItems = Array.Empty<object>(), continuationToken = "repeat" })
             : Json(new { value = Array.Empty<object>() }));
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => sut.QueryStoriesAsync([new TfsScope(collection, project, "Area", "Iteration")]));
 
@@ -93,8 +91,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return Json(new { value = Array.Empty<object>() });
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
         var configuration = new TfsSyncConfiguration(Guid.NewGuid(), scopes, [firstPlan, secondPlan]);
 
         var capabilities = await sut.ProbeCapabilities(configuration);
@@ -127,8 +124,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return Json(new { workItems = Array.Empty<object>(), value = Array.Empty<object>() });
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "configured-project", null));
 
         var capabilities = await sut.ProbeCapabilities(new TfsSyncConfiguration(Guid.NewGuid(), [firstScope, secondScope], []));
 
@@ -188,8 +184,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
         var stories = await sut.QueryStoriesAsync(new[] { new TfsScope(collection, project, "Area", "Iteration") });
 
         Assert.Equal(2, stories.Count);
@@ -223,8 +218,7 @@ public sealed class ReadOnlyTfsClientTests
                 }
             });
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
 
         var stories = await sut.QueryStoriesAsync([
             new TfsScope(collection, firstProject, "Area", "Iteration"),
@@ -279,8 +273,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "A", null));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "A", null));
 
         var stories = await sut.QueryStoriesAsync([new TfsScope(collection, sourceProject, "Area", "Iteration")]);
 
@@ -312,8 +305,7 @@ public sealed class ReadOnlyTfsClientTests
                 }
             });
         });
-        using var http = new HttpClient(requests);
-        var sut = new TfsReadClient(http, new TfsConnectionOptions("https://tfs.local", "collection", "project", null), listPageSize: 2);
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null), listPageSize: 2);
         var results = await sut.GetTestResultsAsync(new TfsTestPlanSelection(3, collection, project));
 
         Assert.Single(results);
@@ -339,9 +331,8 @@ public sealed class ReadOnlyTfsClientTests
 
             return Json(new { path = "Iteration\\2026", attributes = new { startDate = "2026-01-01", finishDate = "2026-03-31" } });
         });
-        using var http = new HttpClient(requests);
         var options = new TfsConnectionOptions("https://tfs.local", "collection", "Project", null);
-        var sut = new TfsReadClient(http, options, listPageSize: 2);
+        var sut = new TfsReadClient(requests, options, listPageSize: 2);
 
         var revisions = await sut.GetStoryRevisionsAsync(TfsStableKey.Create(collection, project, 7));
         var dates = await sut.GetIterationDatesAsync(new TfsScope(collection, project, "Area", "Project\\Iteration\\2026"));
@@ -350,6 +341,86 @@ public sealed class ReadOnlyTfsClientTests
         Assert.Contains(requests.Requests, request => Uri.UnescapeDataString(request.RequestUri!.Query).Contains("$skip=2", StringComparison.Ordinal));
         Assert.Equal(DateOnly.Parse("2026-01-01"), dates!.StartDate);
         Assert.DoesNotContain(requests.Requests.Select(request => request.RequestUri!.AbsolutePath), path => path.Contains("Iterations/Project/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Rejects_scalar_wiql_shape_instead_of_publishing_empty_scope()
+    {
+        var requests = new CapturingHandler(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal)
+                ? Json(new { workItems = 1 })
+                : Json(new { value = Array.Empty<object>() }));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        await Assert.ThrowsAsync<TfsProtocolException>(() => sut.QueryStoriesAsync([
+            new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")
+        ]));
+    }
+
+    [Fact]
+    public async Task Rejects_missing_results_value_shape_instead_of_treating_it_as_empty()
+    {
+        var requests = new CapturingHandler(request => request.RequestUri!.AbsolutePath.Contains("/runs", StringComparison.Ordinal)
+            ? Json(new { value = 3 })
+            : Json(new { value = Array.Empty<object>() }));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        await Assert.ThrowsAsync<TfsProtocolException>(() => sut.GetTestResultsAsync(
+            new TfsTestPlanSelection(1, Guid.NewGuid(), Guid.NewGuid())));
+    }
+
+    [Fact]
+    public async Task Pagination_limit_raises_protocol_error_instead_of_silent_truncation()
+    {
+        var requests = new CapturingHandler(request => request.RequestUri!.AbsolutePath.Contains("revisions", StringComparison.OrdinalIgnoreCase)
+            ? Json(new { value = new[] { new { rev = 1, fields = new Dictionary<string, object?>() } } })
+            : Json(new { value = Array.Empty<object>() }));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null), listPageSize: 1, maxPageCount: 1);
+
+        await Assert.ThrowsAsync<TfsProtocolException>(() => sut.GetStoryRevisionsAsync(
+            TfsStableKey.Create(Guid.NewGuid(), Guid.NewGuid(), 1)));
+    }
+
+    [Fact]
+    public async Task Timeout_during_capability_probe_is_reported_as_sanitized_timeout()
+    {
+        var requests = new CapturingHandler(_ => throw new TaskCanceledException("simulated timeout"));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        var result = await sut.ProbeCapabilities(new TfsSyncConfiguration(Guid.NewGuid(), [], []));
+
+        Assert.False(result.IsSupported);
+        Assert.Equal("CAPABILITY_TIMEOUT", result.ErrorCode);
+        Assert.All(result.MissingItems, item => Assert.DoesNotContain("?", item, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Redirect_response_is_not_followed_to_a_write_endpoint()
+    {
+        var requests = new CapturingHandler(request => new HttpResponseMessage(HttpStatusCode.TemporaryRedirect)
+        {
+            Headers = { Location = new Uri("https://tfs.local/collection/project/_apis/wit/workitems/1") },
+        });
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => sut.QueryStoriesAsync([
+            new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")
+        ]));
+
+        Assert.Single(requests.Requests);
+    }
+
+    [Fact]
+    public async Task Request_content_is_disposed_after_transport_send()
+    {
+        var requests = new CapturingHandler(_ => Json(new { workItems = Array.Empty<object>() }));
+        var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
+
+        await sut.QueryStoriesAsync([new TfsScope(Guid.NewGuid(), Guid.NewGuid(), "Area", "Iteration")]);
+
+        var request = Assert.Single(requests.Requests);
+        Assert.NotNull(request.Content);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => request.Content!.ReadAsStringAsync());
     }
 
     private static HttpResponseMessage Json(object value) =>
