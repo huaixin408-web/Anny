@@ -127,7 +127,7 @@ public sealed class ReadOnlyTfsClientTests
             if (request.RequestUri!.AbsolutePath.Contains("runs", StringComparison.Ordinal) &&
                 !request.RequestUri.AbsolutePath.Contains("results", StringComparison.Ordinal))
             {
-                var skip = request.RequestUri.Query.Contains("$skip=2", StringComparison.Ordinal) ? 2 : 0;
+                var skip = Uri.UnescapeDataString(request.RequestUri.Query).Contains("$skip=2", StringComparison.Ordinal) ? 2 : 0;
                 return skip == 0
                     ? Json(new { value = new object[] { new { id = 3 }, new { id = 4 } } })
                     : Json(new { value = new object[] { new { id = 5 } } });
@@ -148,7 +148,7 @@ public sealed class ReadOnlyTfsClientTests
 
         Assert.Single(results);
         Assert.Equal(TestOutcome.Passed, results[0].Outcome);
-        Assert.Contains(requests.Requests, request => request.RequestUri!.Query.Contains("$skip=2", StringComparison.Ordinal));
+        Assert.Contains(requests.Requests, request => Uri.UnescapeDataString(request.RequestUri!.Query).Contains("$skip=2", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class ReadOnlyTfsClientTests
         {
             if (request.RequestUri!.AbsolutePath.Contains("revisions", StringComparison.OrdinalIgnoreCase))
             {
-                var second = request.RequestUri.Query.Contains("$skip=2", StringComparison.Ordinal);
+                var second = Uri.UnescapeDataString(request.RequestUri.Query).Contains("$skip=2", StringComparison.Ordinal);
                 var values = second
                     ? new[] { new { rev = 3, fields = new Dictionary<string, object?> { ["System.State"] = "Done" } } }
                     : new[] { new { rev = 1, fields = new Dictionary<string, object?> { ["System.State"] = "New" } }, new { rev = 2, fields = new Dictionary<string, object?> { ["System.State"] = "Active" } } };
@@ -177,7 +177,7 @@ public sealed class ReadOnlyTfsClientTests
         var dates = await sut.GetIterationDatesAsync(new TfsScope(collection, project, "Area", "Project\\Iteration\\2026"));
 
         Assert.Equal(3, revisions.Count);
-        Assert.Contains(requests.Requests, request => request.RequestUri!.Query.Contains("$skip=2", StringComparison.Ordinal));
+        Assert.Contains(requests.Requests, request => Uri.UnescapeDataString(request.RequestUri!.Query).Contains("$skip=2", StringComparison.Ordinal));
         Assert.Equal(DateOnly.Parse("2026-01-01"), dates!.StartDate);
         Assert.DoesNotContain(requests.Requests.Select(request => request.RequestUri!.AbsolutePath), path => path.Contains("Iterations/Project/", StringComparison.OrdinalIgnoreCase));
     }

@@ -169,8 +169,8 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
 
         var staging = await _context.StagingStories.Where(value => value.SnapshotId == snapshotId && value.RunId == runId).ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        var obsoletePrevious = await _context.PublishedSnapshots.Where(value => value.IsPrevious).ToListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var obsolete in obsoletePrevious)
+        var obsoleteSnapshots = await _context.PublishedSnapshots.Where(value => !value.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var obsolete in obsoleteSnapshots)
         {
             await DeletePublishedChildrenAsync(obsolete.SnapshotId, cancellationToken).ConfigureAwait(false);
             _context.PublishedSnapshots.Remove(obsolete);
