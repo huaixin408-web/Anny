@@ -15,7 +15,7 @@ public sealed partial class TfsSnapshots : Migration
                 [ConfigVersion] uniqueidentifier NOT NULL,
                 [AttemptedAt] datetimeoffset NOT NULL,
                 [CompletedAt] datetimeoffset NULL,
-                [Status] nvarchar(32) NOT NULL,
+                [Status] nvarchar(32) NOT NULL, [StageCompleted] bit NOT NULL, [ConfiguredPlanIdsJson] nvarchar(2000) NOT NULL,
                 [SanitizedError] nvarchar(500) NULL,
                 [Counts] nvarchar(4000) NOT NULL,
                 CONSTRAINT [PK_SyncRuns] PRIMARY KEY ([RunId])
@@ -29,7 +29,7 @@ public sealed partial class TfsSnapshots : Migration
                 [ConfigVersion] uniqueidentifier NOT NULL,
                 [PublishedAt] datetimeoffset NOT NULL,
                 [IsCurrent] bit NOT NULL,
-                [IsPrevious] bit NOT NULL,
+                [IsPrevious] bit NOT NULL, [ConfiguredPlanIdsJson] nvarchar(2000) NOT NULL,
                 CONSTRAINT [PK_PublishedSnapshots] PRIMARY KEY ([SnapshotId]),
                 CONSTRAINT [FK_PublishedSnapshots_SyncRuns] FOREIGN KEY ([RunId]) REFERENCES [SyncRuns] ([RunId]) ON DELETE NO ACTION
             );
@@ -39,7 +39,7 @@ public sealed partial class TfsSnapshots : Migration
             CREATE TABLE [StagingStories] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL,
                 [Title] nvarchar(200) NULL, [State] nvarchar(100) NULL, [AreaPath] nvarchar(500) NULL, [IterationPath] nvarchar(500) NULL,
-                [ChangedDate] datetimeoffset NULL, [EnteredMappedCompletedAt] datetimeoffset NULL, [IsHistorical] bit NOT NULL, [FieldsJson] nvarchar(4000) NOT NULL,
+                [ChangedDate] datetimeoffset NULL, [EnteredMappedCompletedAt] datetimeoffset NULL, [IsHistorical] bit NOT NULL, [FieldsJson] nvarchar(4000) NOT NULL, [ScopeIdsJson] nvarchar(4000) NOT NULL, [IterationStartDate] date NULL, [IterationFinishDate] date NULL, [RelationsJson] nvarchar(8000) NOT NULL,
                 CONSTRAINT [PK_StagingStories] PRIMARY KEY ([SnapshotId], [CollectionId], [ProjectId], [WorkItemId])
             );
             CREATE INDEX [IX_StagingStories_StableKey] ON [StagingStories] ([CollectionId], [ProjectId], [WorkItemId]);
@@ -47,7 +47,7 @@ public sealed partial class TfsSnapshots : Migration
             CREATE TABLE [PublishedStories] (
                 [SnapshotId] uniqueidentifier NOT NULL, [RunId] uniqueidentifier NOT NULL, [CollectionId] uniqueidentifier NOT NULL, [ProjectId] uniqueidentifier NOT NULL, [WorkItemId] int NOT NULL,
                 [Title] nvarchar(200) NULL, [State] nvarchar(100) NULL, [AreaPath] nvarchar(500) NULL, [IterationPath] nvarchar(500) NULL,
-                [ChangedDate] datetimeoffset NULL, [EnteredMappedCompletedAt] datetimeoffset NULL, [IsHistorical] bit NOT NULL, [FieldsJson] nvarchar(4000) NOT NULL,
+                [ChangedDate] datetimeoffset NULL, [EnteredMappedCompletedAt] datetimeoffset NULL, [IsHistorical] bit NOT NULL, [FieldsJson] nvarchar(4000) NOT NULL, [ScopeIdsJson] nvarchar(4000) NOT NULL, [IterationStartDate] date NULL, [IterationFinishDate] date NULL, [RelationsJson] nvarchar(8000) NOT NULL,
                 CONSTRAINT [PK_PublishedStories] PRIMARY KEY ([SnapshotId], [CollectionId], [ProjectId], [WorkItemId]),
                 CONSTRAINT [FK_PublishedStories_Snapshots] FOREIGN KEY ([SnapshotId]) REFERENCES [PublishedSnapshots] ([SnapshotId]) ON DELETE CASCADE
             );

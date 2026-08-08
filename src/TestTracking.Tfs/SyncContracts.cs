@@ -68,7 +68,11 @@ public sealed record SyncStagingData(
     IReadOnlyList<TfsStory> Stories,
     IReadOnlyList<StoryTestCaseLink> Links,
     IReadOnlyList<TfsTestResult> Results,
-    IReadOnlyDictionary<TfsStableKey, TestCaseSummary> Aggregates);
+    IReadOnlyDictionary<TfsStableKey, TestCaseSummary> Aggregates,
+    IReadOnlySet<int>? ConfiguredTestPlanIds = null)
+{
+    public IReadOnlySet<int> ConfiguredPlans => ConfiguredTestPlanIds ?? new HashSet<int>();
+}
 
 public sealed record SyncSnapshot(
     Guid SnapshotId,
@@ -78,7 +82,11 @@ public sealed record SyncSnapshot(
     IReadOnlyList<TfsStory> Stories,
     IReadOnlyList<StoryTestCaseLink> Links,
     IReadOnlyList<TfsTestResult> Results,
-    IReadOnlyDictionary<TfsStableKey, TestCaseSummary> Aggregates);
+    IReadOnlyDictionary<TfsStableKey, TestCaseSummary> Aggregates,
+    IReadOnlySet<int>? ConfiguredTestPlanIds = null)
+{
+    public IReadOnlySet<int> ConfiguredPlans => ConfiguredTestPlanIds ?? new HashSet<int>();
+}
 
 public sealed record SyncRunResult(
     Guid RunId,
@@ -107,6 +115,15 @@ public interface ISyncSnapshotStore
     Task CompleteRunAsync(SyncRunRecord run, CancellationToken cancellationToken = default);
     Task StageAsync(SyncStagingData staging, CancellationToken cancellationToken = default);
     Task PublishAsync(Guid runId, Guid snapshotId, CancellationToken cancellationToken = default);
+    async Task PublishAndCompleteAsync(
+        Guid runId,
+        Guid snapshotId,
+        SyncRunRecord completedRun,
+        CancellationToken cancellationToken = default)
+    {
+        await PublishAsync(runId, snapshotId, cancellationToken).ConfigureAwait(false);
+        await CompleteRunAsync(completedRun, cancellationToken).ConfigureAwait(false);
+    }
     Task<SyncSnapshot?> GetCurrentAsync(CancellationToken cancellationToken = default);
     Task<SyncSnapshot?> GetPreviousAsync(CancellationToken cancellationToken = default);
     Task CleanupAsync(DateTimeOffset now, CancellationToken cancellationToken = default);
@@ -205,13 +222,40 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
                 staging.Stories,
                 staging.Links,
                 staging.Results,
-                staging.Aggregates);
+                staging.Aggregates,
+                staging.ConfiguredPlans);
             _snapshots[snapshotId] = _current;
             while (_snapshots.Count > 2)
             {
                 var stale = _snapshots.Values.OrderBy(value => value.PublishedAt).First();
                 _snapshots.Remove(stale.SnapshotId);
             }
+            _staging.Remove(runId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task PublishAndCompleteAsync(Guid runId, Guid snapshotId, SyncRunRecord completedRun, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            if (!_staging.TryGetValue(runId, out var staging) || staging.SnapshotId != snapshotId)
+            {
+                throw new InvalidOperationException("The requested staging snapshot does not exist.");
+            }
+
+            _previous = _current;
+            _current = new SyncSnapshot(staging.SnapshotId, staging.RunId, staging.ConfigVersion, DateTimeOffset.UtcNow,
+                staging.Stories, staging.Links, staging.Results, staging.Aggregates, staging.ConfiguredPlans);
+            _snapshots[snapshotId] = _current;
+            while (_snapshots.Count > 2)
+            {
+                var stale = _snapshots.Values.OrderBy(value => value.PublishedAt).First();
+                _snapshots.Remove(stale.SnapshotId);
+            }
+            _staging.Remove(runId);
+            _runs[completedRun.RunId] = completedRun;
         }
 
         return Task.CompletedTask;
@@ -231,15 +275,15 @@ public sealed class InMemorySyncSnapshotStore : ISyncSnapshotStore
     {
         lock (_gate)
         {
-            foreach (var run in _runs.Values.Where(run => run.Status == SyncExecutionStatus.Failed &&
+            foreach (var run in _runs.Values.Where(run => run.Status != SyncExecutionStatus.Running &&
                                                            run.CompletedAt is not null &&
                                                            now - run.CompletedAt > TimeSpan.FromHours(24)).ToArray())
             {
-                _runs.Remove(run.RunId);
                 _staging.Remove(run.RunId);
             }
 
-            foreach (var run in _runs.Values.Where(run => run.AttemptedAt < now - TimeSpan.FromDays(180)).ToArray())
+            var referencedRuns = _snapshots.Values.Select(value => value.RunId).ToHashSet();
+            foreach (var run in _runs.Values.Where(run => run.AttemptedAt < now - TimeSpan.FromDays(180) && !referencedRuns.Contains(run.RunId)).ToArray())
             {
                 _runs.Remove(run.RunId);
             }

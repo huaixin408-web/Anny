@@ -208,6 +208,8 @@ public sealed class SyncRunEntity
     public DateTimeOffset AttemptedAt { get; init; }
     public DateTimeOffset? CompletedAt { get; set; }
     public SyncRunStatus Status { get; set; }
+    public bool StageCompleted { get; set; }
+    public string ConfiguredPlanIdsJson { get; set; } = "[]";
     public string? SanitizedError { get; set; }
     public string Counts { get; set; } = "{}";
 }
@@ -220,6 +222,7 @@ public sealed class PublishedSnapshotEntity
     public DateTimeOffset PublishedAt { get; init; }
     public bool IsCurrent { get; set; }
     public bool IsPrevious { get; set; }
+    public string ConfiguredPlanIdsJson { get; set; } = "[]";
 }
 
 [NotMapped]
@@ -238,6 +241,10 @@ public abstract class SnapshotStoryEntityBase
     public DateTimeOffset? EnteredMappedCompletedAt { get; set; }
     public bool IsHistorical { get; set; }
     public string FieldsJson { get; set; } = "{}";
+    public string ScopeIdsJson { get; set; } = "[]";
+    public DateOnly? IterationStartDate { get; set; }
+    public DateOnly? IterationFinishDate { get; set; }
+    public string RelationsJson { get; set; } = "[]";
 }
 
 public sealed class StagingStoryEntity : SnapshotStoryEntityBase

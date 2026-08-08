@@ -18,6 +18,8 @@ internal static class SnapshotPersistenceModel
         run.Property(value => value.Status).HasConversion<string>().HasMaxLength(32);
         run.Property(value => value.SanitizedError).HasMaxLength(500);
         run.Property(value => value.Counts).HasMaxLength(4000).IsRequired();
+        run.Property(value => value.StageCompleted).IsRequired();
+        run.Property(value => value.ConfiguredPlanIdsJson).HasMaxLength(2000).IsRequired();
         run.HasIndex(value => new { value.ConfigVersion, value.AttemptedAt }).HasDatabaseName("IX_SyncRuns_Config_AttemptedAt");
         run.HasIndex(value => value.Status).HasDatabaseName("IX_SyncRuns_Status");
 
@@ -25,6 +27,7 @@ internal static class SnapshotPersistenceModel
         snapshot.ToTable("PublishedSnapshots");
         snapshot.HasKey(value => value.SnapshotId);
         snapshot.Property(value => value.SnapshotId).ValueGeneratedNever();
+        snapshot.Property(value => value.ConfiguredPlanIdsJson).HasMaxLength(2000).IsRequired();
         snapshot.HasIndex(value => new { value.ConfigVersion, value.PublishedAt }).HasDatabaseName("IX_PublishedSnapshots_Config_PublishedAt");
         snapshot.HasIndex(value => new { value.IsCurrent, value.PublishedAt }).HasDatabaseName("IX_PublishedSnapshots_Current_PublishedAt");
         snapshot.HasOne<SyncRunEntity>().WithMany().HasForeignKey(value => value.RunId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_PublishedSnapshots_SyncRuns");
@@ -49,6 +52,8 @@ internal static class SnapshotPersistenceModel
         entity.Property(value => value.AreaPath).HasMaxLength(500);
         entity.Property(value => value.IterationPath).HasMaxLength(500);
         entity.Property(value => value.FieldsJson).HasMaxLength(4000).IsRequired();
+        entity.Property(value => value.ScopeIdsJson).HasMaxLength(4000).IsRequired();
+        entity.Property(value => value.RelationsJson).HasMaxLength(8000).IsRequired();
         entity.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId }).HasDatabaseName($"IX_{table}_StableKey");
         if (typeof(T) == typeof(PublishedStoryEntity))
             entity.HasOne<PublishedSnapshotEntity>().WithMany().HasForeignKey(value => value.SnapshotId).OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_PublishedStories_Snapshots");

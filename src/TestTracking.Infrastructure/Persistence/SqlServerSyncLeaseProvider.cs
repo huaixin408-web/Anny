@@ -5,25 +5,32 @@ using TestTracking.Tfs;
 
 namespace TestTracking.Infrastructure.Persistence;
 
-/// <summary>Acquires an application lock owned by a SQL transaction.</summary>
+/// <summary>
+/// Holds <c>sp_getapplock</c> on a connection/transaction dedicated to the lease.
+/// It never uses the coordinator's DbContext, so disposing the lease cannot roll back
+/// staging or publication work.
+/// </summary>
 public sealed class SqlServerSyncLeaseProvider : ISyncLeaseProvider
 {
-    private readonly TrackingDbContext _context;
+    private readonly IDbContextFactory<TrackingDbContext> _contextFactory;
     private readonly string _resourcePrefix;
 
-    public SqlServerSyncLeaseProvider(TrackingDbContext context, string resourcePrefix = "TestTracking.Sync")
+    public SqlServerSyncLeaseProvider(
+        IDbContextFactory<TrackingDbContext> contextFactory,
+        string resourcePrefix = "TestTracking.Sync")
     {
-        _context = context ?? throw new ArgumentNullException(nameof(context));
+        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
         _resourcePrefix = string.IsNullOrWhiteSpace(resourcePrefix) ? "TestTracking.Sync" : resourcePrefix.Trim();
     }
 
     public async Task<ISyncLease> AcquireAsync(Guid configurationId, CancellationToken cancellationToken = default)
     {
-        var transaction = await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var leaseContext = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        IDbContextTransaction? transaction = null;
         try
         {
-            var connection = _context.Database.GetDbConnection();
-            await using var command = connection.CreateCommand();
+            transaction = await leaseContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = leaseContext.Database.GetDbConnection().CreateCommand();
             command.Transaction = transaction.GetDbTransaction();
             command.CommandType = CommandType.Text;
             command.CommandText = "DECLARE @result int; EXEC @result = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @result;";
@@ -35,40 +42,56 @@ public sealed class SqlServerSyncLeaseProvider : ISyncLeaseProvider
             var result = Convert.ToInt32(raw, System.Globalization.CultureInfo.InvariantCulture);
             if (result < 0)
             {
-                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 await transaction.DisposeAsync().ConfigureAwait(false);
-                return new SqlLease(false, null);
+                await leaseContext.DisposeAsync().ConfigureAwait(false);
+                return new SqlLease(false, null, null);
             }
 
-            return new SqlLease(true, transaction);
+            return new SqlLease(true, leaseContext, transaction);
         }
         catch
         {
-            await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-            await transaction.DisposeAsync().ConfigureAwait(false);
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                await transaction.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await leaseContext.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
 
-    private sealed class SqlLease(bool acquired, IDbContextTransaction? transaction) : ISyncLease
+    private sealed class SqlLease(
+        bool acquired,
+        TrackingDbContext? leaseContext,
+        IDbContextTransaction? transaction) : ISyncLease
     {
         private int _disposed;
         public bool Acquired => acquired;
 
         public async ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0 || transaction is null)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
             try
             {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    await transaction.DisposeAsync().ConfigureAwait(false);
+                }
             }
             finally
             {
-                await transaction.DisposeAsync().ConfigureAwait(false);
+                if (leaseContext is not null)
+                {
+                    await leaseContext.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
     }

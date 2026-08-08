@@ -40,16 +40,17 @@ public sealed class SyncCoordinator
         var running = new SyncRunRecord(runId, configuration.ConfigVersion, attemptedAt, null, SyncExecutionStatus.Running, null, counts);
         await _store.StartRunAsync(running, cancellationToken).ConfigureAwait(false);
 
-        await using var lease = await _leaseProvider.AcquireAsync(configuration.ConfigVersion, cancellationToken).ConfigureAwait(false);
-        if (!lease.Acquired)
-        {
-            var skipped = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Skipped };
-            await _store.CompleteRunAsync(skipped, cancellationToken).ConfigureAwait(false);
-            return new SyncRunResult(runId, SyncExecutionStatus.Skipped, configuration.ConfigVersion, null, null, counts);
-        }
-
+        ISyncLease? lease = null;
         try
         {
+            lease = await _leaseProvider.AcquireAsync(configuration.ConfigVersion, cancellationToken).ConfigureAwait(false);
+            if (!lease.Acquired)
+            {
+                var skipped = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Skipped };
+                await _store.CompleteRunAsync(skipped, cancellationToken).ConfigureAwait(false);
+                return new SyncRunResult(runId, SyncExecutionStatus.Skipped, configuration.ConfigVersion, null, null, counts);
+            }
+
             var capabilities = await _client.ProbeCapabilities(cancellationToken).ConfigureAwait(false);
             if (!capabilities.IsSupported)
             {
@@ -94,13 +95,20 @@ public sealed class SyncCoordinator
             counts["results"] = allResults.Count;
 
             var snapshotId = Guid.NewGuid();
-            var staging = new SyncStagingData(snapshotId, runId, configuration.ConfigVersion, stories, links, allResults, aggregates);
+            var staging = new SyncStagingData(snapshotId, runId, configuration.ConfigVersion, stories, links, allResults, aggregates,
+                configuration.TestPlans.Select(plan => plan.PlanId).ToHashSet());
             await _store.StageAsync(staging, cancellationToken).ConfigureAwait(false);
-            await _store.PublishAsync(runId, snapshotId, cancellationToken).ConfigureAwait(false);
-
             var completed = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Succeeded };
-            await _store.CompleteRunAsync(completed, cancellationToken).ConfigureAwait(false);
-            await _store.CleanupAsync(_now(), cancellationToken).ConfigureAwait(false);
+            await _store.PublishAndCompleteAsync(runId, snapshotId, completed, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _store.CleanupAsync(_now(), cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Maintenance cleanup is deliberately best effort after publication.
+            }
+
             return new SyncRunResult(runId, SyncExecutionStatus.Succeeded, configuration.ConfigVersion, snapshotId, null, counts);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -109,6 +117,13 @@ public sealed class SyncCoordinator
             var failed = running with { CompletedAt = _now(), Status = SyncExecutionStatus.Failed, SanitizedError = sanitized };
             await _store.CompleteRunAsync(failed, cancellationToken).ConfigureAwait(false);
             return new SyncRunResult(runId, SyncExecutionStatus.Failed, configuration.ConfigVersion, null, sanitized, counts);
+        }
+        finally
+        {
+            if (lease is not null)
+            {
+                await lease.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
