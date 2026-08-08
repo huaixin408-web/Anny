@@ -263,7 +263,7 @@ public sealed class EfSyncSnapshotStore : ISyncSnapshotStore
             TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId), value.Title, value.State, value.ChangedDate,
             DeserializeFields(value.FieldsJson), DeserializeRelations(value.RelationsJson), domainLinks.Where(link => link.StoryKey == TfsStableKey.Create(value.CollectionId, value.ProjectId, value.WorkItemId)).Select(link => link.TestCaseKey).ToArray(),
             DeserializeGuids(value.ScopeIdsJson), value.EnteredMappedCompletedAt,
-            new TfsIterationDates(value.IterationPath ?? string.Empty, value.IterationStartDate, value.IterationFinishDate))).ToArray();
+            value.IterationPath is null ? null : new TfsIterationDates(value.IterationPath, value.IterationStartDate, value.IterationFinishDate))).ToArray();
         var aggregates = storyValues.ToDictionary(value => value.Key, value => TestCaseAggregator.Aggregate(value.Key, domainLinks, domainResults, configuredPlans));
         return new SyncSnapshot(entity.SnapshotId, entity.RunId, entity.ConfigVersion, entity.PublishedAt, storyValues, domainLinks, tfsResults, aggregates, DeserializeIntSet(entity.ConfiguredPlanIdsJson));
     }
