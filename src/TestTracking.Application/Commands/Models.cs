@@ -36,7 +36,7 @@ public sealed record UpdateLocalTaskRequest(
     DateTimeOffset? Now = null);
 
 public sealed record UpdateStoryExtensionRequest(
-    string RowVersion,
+    string? RowVersion,
     string? TestOwnerId,
     IReadOnlyCollection<string>? Tags,
     string? Notes,

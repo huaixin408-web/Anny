@@ -47,7 +47,7 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
             .OrderBy(value => value.Label, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var projects = tasks
-            .Where(task => !task.IsHistorical)
+            .Where(task => !task.IsHistorical && !task.IsStateUnmapped)
             .GroupBy(task => task.ProjectId?.ToString() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(group => new DistributionItem(group.Key, group.First().ProjectName ?? "Unassigned", group.Count()))
             .OrderByDescending(value => value.Count)
@@ -203,13 +203,13 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
     }
 
     private static bool IsActive(UnifiedTaskDto task) =>
-        !task.IsHistorical && task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
+        !task.IsHistorical && !task.IsStateUnmapped && task.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
 
     private static bool IsActive(UnifiedTaskRow row) =>
-        !row.IsHistorical && !row.IsDeleted && row.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
+        !row.IsHistorical && !row.IsDeleted && !row.IsStateUnmapped && row.Status is not WorkStatus.Completed and not WorkStatus.Cancelled;
 
     private static bool IsCompletedThisWeek(UnifiedTaskDto task, DateTimeOffset now) =>
-        !task.IsHistorical && task.Status == WorkStatus.Completed && task.CompletedAt is { } completed &&
+        !task.IsHistorical && !task.IsStateUnmapped && task.Status == WorkStatus.Completed && task.CompletedAt is { } completed &&
         WeekWindow.ForShanghai(now).Contains(completed);
 
     private static bool IsOverdue(UnifiedTaskDto task, DateTimeOffset now) =>
@@ -244,7 +244,7 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
 
     private static IReadOnlyList<MemberSummary> BuildMembers(IReadOnlyList<UnifiedTaskDto> tasks, DateTimeOffset now)
     {
-        return tasks.Where(task => !task.IsHistorical)
+        return tasks.Where(task => !task.IsHistorical && !task.IsStateUnmapped)
             .GroupBy(task => task.TestOwnerId ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(group => new MemberSummary(
                 string.IsNullOrEmpty(group.Key) ? null : group.Key,
@@ -259,7 +259,7 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
 
     private static IReadOnlyList<MeetingMemberView> BuildMeeting(IReadOnlyList<UnifiedTaskDto> tasks, DateTimeOffset now)
     {
-        return tasks.Where(task => !task.IsHistorical)
+        return tasks.Where(task => !task.IsHistorical && !task.IsStateUnmapped)
             .GroupBy(task => task.TestOwnerId ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(group => new MeetingMemberView(
                 string.IsNullOrEmpty(group.Key) ? null : group.Key,

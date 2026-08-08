@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TestTracking.Application\TestTracking.Application.csproj" />
     <ProjectReference Include="..\..\src\TestTracking.Infrastructure\TestTracking.Infrastructure.csproj" />
   </ItemGroup>
 

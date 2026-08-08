@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Hosting;
@@ -35,6 +36,9 @@ public sealed class ApiContractTests
         var response = await client.GetAsync("/api/dashboard");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(401, problem.GetProperty("status").GetInt32());
     }
 
     [Fact]
@@ -43,12 +47,16 @@ public sealed class ApiContractTests
         using var factory = new ApiFactory();
         using var member = factory.CreateClient();
         member.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        member.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
         var forbidden = await member.PostAsJsonAsync($"/api/tasks/{Guid.NewGuid():D}/restore", new { rowVersion = "AQ==" });
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        Assert.Equal("application/problem+json", forbidden.Content.Headers.ContentType?.MediaType);
+        var forbiddenProblem = await forbidden.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(403, forbiddenProblem.GetProperty("status").GetInt32());
 
         using var admin = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         admin.DefaultRequestHeaders.Add("X-Test-User", "admin-1");
-        admin.DefaultRequestHeaders.Add("X-Test-Role", "Admin");
+        admin.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access,TestTracking.Admin");
         var token = await GetCsrfTokenAsync(admin);
         var create = await PostWithCsrfAsync(admin, "/api/tasks", new { title = "Restore me", testOwnerId = "u1" }, token);
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);
@@ -70,10 +78,14 @@ public sealed class ApiContractTests
         using var factory = new ApiFactory();
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
 
         var response = await client.PostAsJsonAsync("/api/tasks", new { title = "No token", testOwnerId = "u1" });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(400, problem.GetProperty("status").GetInt32());
     }
 
     [Theory]
@@ -84,6 +96,7 @@ public sealed class ApiContractTests
         using var factory = new ApiFactory();
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
         var token = await GetCsrfTokenAsync(client);
         object body = mode.Length == 0
             ? new { title = "", testOwnerId = "u1" }
@@ -100,6 +113,7 @@ public sealed class ApiContractTests
         using var factory = new ApiFactory();
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
         var token = await GetCsrfTokenAsync(client);
         var response = await PostWithCsrfAsync(client, "/api/tasks", new
         {
@@ -118,6 +132,7 @@ public sealed class ApiContractTests
         using var factory = new ApiFactory();
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
         var token = await GetCsrfTokenAsync(client);
         var create = await PostWithCsrfAsync(client, "/api/tasks", new { title = "Concurrency", testOwnerId = "u1" }, token);
         var created = await create.Content.ReadFromJsonAsync<JsonElement>();
@@ -141,6 +156,7 @@ public sealed class ApiContractTests
         ]);
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
 
         var response = await client.GetAsync($"/api/dashboard?projectId={project:D}");
 
@@ -148,6 +164,44 @@ public sealed class ApiContractTests
         var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Single(payload.GetProperty("tasks").EnumerateArray());
         Assert.Equal("one", payload.GetProperty("tasks")[0].GetProperty("stableId").GetString());
+    }
+
+    [Fact]
+    public async Task Production_di_uses_negotiate_and_requires_configured_groups()
+    {
+        using var factory = new ProductionApiFactory();
+        var schemes = factory.Services.GetRequiredService<IAuthenticationSchemeProvider>();
+
+        var defaultScheme = await schemes.GetDefaultAuthenticateSchemeAsync();
+
+        Assert.Equal("Negotiate", defaultScheme?.Name);
+    }
+
+    [Fact]
+    public async Task Story_extension_put_upserts_then_enforces_row_version()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "member-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access");
+        var token = await GetCsrfTokenAsync(client);
+        var collection = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var uri = $"/api/story-extensions/{collection:D}/{project:D}/42";
+
+        var created = await PutWithCsrfAsync(client, uri, new { tags = new[] { "first" }, notes = "one" }, token);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var createdPayload = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var rowVersion = createdPayload.GetProperty("rowVersion").GetString();
+
+        var updated = await PutWithCsrfAsync(client, uri, new { rowVersion, tags = new[] { "second" }, notes = "two" }, token);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var updatedPayload = await updated.Content.ReadFromJsonAsync<JsonElement>();
+        var newRowVersion = updatedPayload.GetProperty("rowVersion").GetString();
+        Assert.NotEqual(rowVersion, newRowVersion);
+
+        var stale = await PutWithCsrfAsync(client, uri, new { rowVersion, tags = new[] { "stale" } }, token);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
     }
 
     private static async Task<string> GetCsrfTokenAsync(HttpClient client)
@@ -172,6 +226,23 @@ public sealed class ApiContractTests
     }
 }
 
+internal sealed class ProductionApiFactory : WebApplicationFactory<Program>
+{
+    protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Production");
+        builder.UseSetting("ConnectionStrings:TestTracking", "Server=(local);Database=TestTracking;Trusted_Connection=True;TrustServerCertificate=True");
+        builder.UseSetting("Authorization:AccessGroup", "TestTracking.Access");
+        builder.UseSetting("Authorization:AdminGroup", "TestTracking.Admin");
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:TestTracking"] = "Server=(local);Database=TestTracking;Trusted_Connection=True;TrustServerCertificate=True",
+            ["Authorization:AccessGroup"] = "TestTracking.Access",
+            ["Authorization:AdminGroup"] = "TestTracking.Admin",
+        }));
+    }
+}
+
 internal sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public InMemoryUnifiedTaskReadStore Store => Services.GetRequiredService<InMemoryUnifiedTaskReadStore>();
@@ -183,6 +254,8 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["UseInMemoryDemo"] = "true",
+            ["Authorization:AccessGroup"] = "TestTracking.Access",
+            ["Authorization:AdminGroup"] = "TestTracking.Admin",
         }));
     }
 }

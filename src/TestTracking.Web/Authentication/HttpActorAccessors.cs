@@ -14,9 +14,20 @@ public sealed class HttpCurrentActorAccessor : ICurrentActorAccessor
         get
         {
             var principal = _http.HttpContext?.User;
-            var id = principal?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system";
-            var name = principal?.Identity?.Name ?? principal?.FindFirstValue(ClaimTypes.Name) ?? id;
-            return new CurrentActor(id, name);
+            var id = principal?.FindFirstValue(ClaimTypes.PrimarySid) ??
+                     principal?.FindFirstValue(ClaimTypes.Sid) ??
+                     principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var name = principal?.Identity?.Name ?? principal?.FindFirstValue(ClaimTypes.Name);
+            if (principal?.Identity?.IsAuthenticated == true)
+            {
+                // Windows identities normally expose PrimarySid/Sid.  A custom
+                // principal may not, so use its explicit Windows name as a
+                // visible fallback rather than silently auditing as `system`.
+                var fallback = string.IsNullOrWhiteSpace(name) ? "unknown-authenticated-user" : name;
+                return new CurrentActor(id ?? fallback, fallback, IsFallback: id is null);
+            }
+
+            return new CurrentActor(id ?? "system", name ?? id ?? "system");
         }
     }
 }

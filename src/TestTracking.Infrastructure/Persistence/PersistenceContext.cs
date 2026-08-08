@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace TestTracking.Infrastructure.Persistence;
 
-public sealed record CurrentActor(string ImmutableId, string DisplayName);
+public sealed record CurrentActor(string ImmutableId, string DisplayName, bool IsFallback = false);
 
 public interface ICurrentActorAccessor
 {

@@ -27,10 +27,6 @@ public sealed class StoryExtensionsController : ControllerBase
         CancellationToken cancellationToken)
     {
         var rowVersion = body.RowVersion ?? Request.Headers.IfMatch.FirstOrDefault()?.Trim('"');
-        if (string.IsNullOrWhiteSpace(rowVersion))
-        {
-            return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { [nameof(body.RowVersion)] = ["RowVersion is required."] }));
-        }
 
         var result = await _commands.UpdateAsync(
             new StoryExtensionKey(collectionId, projectId, workItemId),

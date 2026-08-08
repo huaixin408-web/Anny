@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using TestTracking.Application.Queries;
@@ -171,7 +170,10 @@ public sealed class EfUnifiedTaskReadStore : IUnifiedTaskReadStore, IUnifiedTask
             Notes = extension?.Notes,
             TfsTestSummary = summary,
             IsHistorical = story.IsHistorical,
-            RowVersion = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{story.SnapshotId:N}:{story.CollectionId:N}:{story.ProjectId:N}:{story.WorkItemId}")),
+            // TFS rows are edited through their story extension.  The extension
+            // token is therefore the only concurrency token exposed to the
+            // application; a snapshot identifier is not an edit token.
+            RowVersion = extension?.RowVersion?.ToArray() ?? [],
         };
     }
 

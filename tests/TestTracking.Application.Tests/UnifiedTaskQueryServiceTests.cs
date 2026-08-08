@@ -35,7 +35,7 @@ public sealed class UnifiedTaskQueryServiceTests
         var dashboard = await service.GetDashboardAsync(new DashboardFilter { ProjectId = Project }, Now);
 
         Assert.Equal(2, dashboard.Tasks.Count);
-        Assert.Equal(2, dashboard.Metrics.Active);
+        Assert.Equal(1, dashboard.Metrics.Active);
         Assert.Equal(1, dashboard.Metrics.Blocked);
         Assert.Contains(dashboard.Attention, item => item.Task.StableId == "local-1" && item.Reasons.Contains("blocked"));
         Assert.Contains(dashboard.Attention, item => item.Task.StableId == "tfs-1" && item.Reasons.Contains("unmapped"));

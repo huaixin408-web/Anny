@@ -1,5 +1,9 @@
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using TestTracking.Application.Commands;
 using TestTracking.Application.Queries;
@@ -12,19 +16,50 @@ using TestTracking.Web.Middleware;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddAuthentication("TestTrackingHeader")
-    .AddScheme<AuthenticationSchemeOptions, HeaderAuthenticationHandler>("TestTrackingHeader", _ => { });
+var isDevelopmentOrTesting = builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing");
+var useInMemoryDemo = isDevelopmentOrTesting &&
+                      builder.Configuration.GetValue<bool>("UseInMemoryDemo");
+var accessGroup = builder.Configuration["Authorization:AccessGroup"];
+var adminGroup = builder.Configuration["Authorization:AdminGroup"];
+if (!useInMemoryDemo && (string.IsNullOrWhiteSpace(accessGroup) || string.IsNullOrWhiteSpace(adminGroup)))
+{
+    throw new InvalidOperationException(
+        "Authorization:AccessGroup and Authorization:AdminGroup are required outside Development/Testing demo mode.");
+}
+
+accessGroup = string.IsNullOrWhiteSpace(accessGroup) ? "TestTracking.Access" : accessGroup.Trim();
+adminGroup = string.IsNullOrWhiteSpace(adminGroup) ? "TestTracking.Admin" : adminGroup.Trim();
+
+if (useInMemoryDemo)
+{
+    builder.Services.AddAuthentication("TestTrackingHeader")
+        .AddScheme<AuthenticationSchemeOptions, HeaderAuthenticationHandler>("TestTrackingHeader", _ => { });
+}
+else
+{
+    builder.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme)
+        .AddNegotiate();
+}
+
+builder.Services.AddSingleton<IAuthorizationHandler, AccessGroupAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, ProblemDetailsAuthorizationMiddlewareResultHandler>();
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy(AuthorizationPolicies.Member, policy => policy.RequireAuthenticatedUser());
-    options.AddPolicy(AuthorizationPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole("Admin"));
+    options.AddPolicy(AuthorizationPolicies.Member, policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.AddRequirements(new AccessGroupRequirement(accessGroup));
+    });
+    options.AddPolicy(AuthorizationPolicies.Admin, policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.AddRequirements(new AccessGroupRequirement(accessGroup), new AccessGroupRequirement(adminGroup));
+    });
 });
 builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
 builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddRazorPages();
 
-var useInMemoryDemo = (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing")) &&
-                      builder.Configuration.GetValue<bool>("UseInMemoryDemo");
 if (useInMemoryDemo)
 {
     builder.Services.AddSingleton<InMemoryUnifiedTaskReadStore>();
@@ -62,6 +97,33 @@ builder.Services.AddSingleton<IUnifiedTaskQuery, UnifiedTaskQueryService>();
 
 var app = builder.Build();
 app.UseMiddleware<ExceptionProblemDetailsMiddleware>();
+app.UseStatusCodePages(async statusCodeContext =>
+{
+    var response = statusCodeContext.HttpContext.Response;
+    if (response.StatusCode is not (StatusCodes.Status400BadRequest or StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden) ||
+        response.HasStarted ||
+        response.ContentLength is not null ||
+        !string.IsNullOrWhiteSpace(response.ContentType))
+    {
+        return;
+    }
+
+    var title = response.StatusCode switch
+    {
+        StatusCodes.Status401Unauthorized => "Unauthorized",
+        StatusCodes.Status403Forbidden => "Forbidden",
+        _ => "Bad request",
+    };
+    response.ContentType = "application/problem+json";
+    var payload = JsonSerializer.Serialize(new
+    {
+        type = "about:blank",
+        title,
+        status = response.StatusCode,
+        traceId = statusCodeContext.HttpContext.TraceIdentifier,
+    });
+    await response.WriteAsync(payload).ConfigureAwait(false);
+});
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();

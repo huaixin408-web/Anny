@@ -86,7 +86,12 @@ public sealed class LocalTaskCommandService
             task.AssignTestOwner(owner, now);
         }
 
-        if (request.ProjectId is { } projectId && request.LinkedStory is null && projectId != task.ProjectId)
+        if (request.ProjectId is { } projectId && request.LinkedStory is { } linkedProject && projectId != linkedProject.ProjectId)
+        {
+            throw new InvalidCommandException("A linked story must inherit that story's project.");
+        }
+
+        if (request.ProjectId is { } independentProject && request.LinkedStory is null && independentProject != task.ProjectId)
         {
             throw new InvalidCommandException("A task's project cannot be changed after creation.");
         }
@@ -111,7 +116,7 @@ public sealed class LocalTaskCommandService
         if (request.Percent is { } percent) task.SetPercentComplete(percent, now);
         if (request.LinkedStory is { } linked)
         {
-            if (linked.ProjectId != task.ProjectId)
+            if (task.ProjectId is { } currentProject && linked.ProjectId != currentProject)
             {
                 throw new InvalidCommandException("A linked story must belong to the task's project.");
             }
@@ -229,37 +234,61 @@ public sealed class StoryExtensionCommandService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var current = await _store.GetAsync(key, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"Story extension '{key}' was not found.");
-        var expected = LocalTaskCommandService.DecodeRowVersion(request.RowVersion);
-        if (request.TestOwnerId is not null)
+        var current = await _store.GetAsync(key, cancellationToken).ConfigureAwait(false);
+        var ownerId = await ValidateOwnerAsync(request.TestOwnerId, cancellationToken).ConfigureAwait(false);
+        var updatedTags = current is null
+            ? request.Tags is null ? Array.Empty<string>() : NormalizeTags(request.Tags)
+            : request.Tags is null ? current.Tags : NormalizeTags(request.Tags);
+        var updatedNotes = NormalizeOptionalText(request.Notes, 2000, "Notes");
+        var updatedAt = request.Now ?? _clock();
+
+        if (current is null)
         {
-            if (string.IsNullOrWhiteSpace(request.TestOwnerId) || request.TestOwnerId.Trim().Length > 200)
+            if (!string.IsNullOrWhiteSpace(request.RowVersion))
             {
-                throw new InvalidCommandException("Owner cannot be blank.");
+                throw new KeyNotFoundException($"Story extension '{key}' was not found.");
             }
 
-            if (_users is not null)
-            {
-                var owner = await _users.FindAsync(request.TestOwnerId.Trim(), cancellationToken).ConfigureAwait(false);
-                if (owner is null || !owner.Value.IsActive)
-                {
-                    throw new InvalidCommandException("The selected owner does not exist or is inactive.");
-                }
-            }
+            var created = new StoryExtensionState(key, ownerId, updatedTags, updatedNotes, updatedAt, []);
+            var createdRowVersion = await _store.AddAsync(created, cancellationToken).ConfigureAwait(false);
+            return created with { RowVersion = createdRowVersion };
         }
 
-        var updatedTags = request.Tags is null ? current.Tags : NormalizeTags(request.Tags);
-        var updatedNotes = NormalizeOptionalText(request.Notes, 2000, "Notes");
+        var expected = LocalTaskCommandService.DecodeRowVersion(request.RowVersion ?? string.Empty);
         var updated = current with
         {
-            TestOwnerId = request.TestOwnerId?.Trim(),
+            TestOwnerId = ownerId,
             Tags = updatedTags,
             Notes = updatedNotes,
-            LastHumanUpdatedAt = request.Now ?? _clock(),
+            LastHumanUpdatedAt = updatedAt,
         };
         var rowVersion = await _store.UpdateAsync(updated, expected, cancellationToken).ConfigureAwait(false);
         return updated with { RowVersion = rowVersion };
+    }
+
+    private async Task<string?> ValidateOwnerAsync(string? ownerId, CancellationToken cancellationToken)
+    {
+        if (ownerId is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(ownerId) || ownerId.Trim().Length > 200)
+        {
+            throw new InvalidCommandException("Owner cannot be blank.");
+        }
+
+        var normalized = ownerId.Trim();
+        if (_users is not null)
+        {
+            var owner = await _users.FindAsync(normalized, cancellationToken).ConfigureAwait(false);
+            if (owner is null || !owner.Value.IsActive)
+            {
+                throw new InvalidCommandException("The selected owner does not exist or is inactive.");
+            }
+        }
+
+        return normalized;
     }
 
     private static IReadOnlyList<string> NormalizeTags(IEnumerable<string> tags)
