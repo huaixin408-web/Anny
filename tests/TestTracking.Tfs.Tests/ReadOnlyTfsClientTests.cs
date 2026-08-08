@@ -120,7 +120,7 @@ public sealed class ReadOnlyTfsClientTests
                 return Json(new { serverVersion = "Azure DevOps Server 2022" });
             }
 
-            if (request.RequestUri.AbsolutePath.Contains("Iterations/Second", StringComparison.Ordinal))
+            if (request.RequestUri.AbsolutePath.EndsWith("/Iterations/Iteration/Second", StringComparison.OrdinalIgnoreCase))
             {
                 return new HttpResponseMessage(HttpStatusCode.Forbidden);
             }
