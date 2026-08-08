@@ -49,7 +49,7 @@ public sealed class ReadOnlyTfsClientTests
             : Json(new { value = Array.Empty<object>() }));
         var sut = new TfsReadClient(requests, new TfsConnectionOptions("https://tfs.local", "collection", "project", null));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.QueryStoriesAsync([new TfsScope(collection, project, "Area", "Iteration")]));
+        await Assert.ThrowsAsync<TfsProtocolException>(() => sut.QueryStoriesAsync([new TfsScope(collection, project, "Area", "Iteration")]));
 
         Assert.Equal(2, requests.Requests.Count(request => request.RequestUri!.AbsolutePath.EndsWith("/wiql", StringComparison.Ordinal)));
     }
@@ -87,6 +87,11 @@ public sealed class ReadOnlyTfsClientTests
             if (request.RequestUri.AbsolutePath.EndsWith("/_apis/test/plans/2", StringComparison.Ordinal))
             {
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (request.RequestUri.AbsolutePath.Contains("/_apis/wit/wiql", StringComparison.Ordinal))
+            {
+                return Json(new { workItems = Array.Empty<object>() });
             }
 
             return Json(new { value = Array.Empty<object>() });
@@ -294,6 +299,11 @@ public sealed class ReadOnlyTfsClientTests
                 return skip == 0
                     ? Json(new { value = new object[] { new { id = 3 }, new { id = 4 } } })
                     : Json(new { value = new object[] { new { id = 5 } } });
+            }
+
+            if (Uri.UnescapeDataString(request.RequestUri.Query).Contains("$skip=2", StringComparison.Ordinal))
+            {
+                return Json(new { value = Array.Empty<object>() });
             }
 
             return Json(new
