@@ -51,7 +51,7 @@ public sealed class SyncCoordinatorTests
         {
             if (ThrowOnQuery) throw new HttpRequestException("https://secret.example/?token=authorization");
             var scope = scopes.Single();
-            return Task.FromResult<IReadOnlyList<TfsStory>>([new TfsStory(TfsStableKey.Create(scope.CollectionId, scope.ProjectId, 1), "Story", "Active", DateTimeOffset.UtcNow, new Dictionary<string, object?>(), [], [], [scope.ScopeId])]);
+            return Task.FromResult<IReadOnlyList<TfsStory>>([new TfsStory(TfsStableKey.Create(scope.CollectionId, scope.ProjectId, 1), "Story", "Active", DateTimeOffset.UtcNow, new Dictionary<string, object?>(), [], [], new HashSet<Guid> { scope.ScopeId })]);
         }
         public Task<IReadOnlyList<TfsStoryRevision>> GetStoryRevisions(TfsStableKey storyKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsStoryRevision>>([]);
         public Task<IReadOnlyList<TfsWorkItemLink>> GetLinkedTestCases(IReadOnlyCollection<TfsStableKey> storyKeys, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TfsWorkItemLink>>([]);

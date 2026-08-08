@@ -50,7 +50,7 @@ public sealed class ReadOnlyTfsClientTests
             {
                 return Json(new
                 {
-                    value = new[]
+                    value = new object[]
                     {
                         new
                         {
@@ -94,7 +94,7 @@ public sealed class ReadOnlyTfsClientTests
 
             return Json(new
             {
-                value = new[]
+                value = new object[]
                 {
                     new { id = 4, testCase = new { id = "42" }, outcome = "Passed", state = "Completed", completedDate = "2026-08-07T00:00:00Z" },
                     new { id = 5, testCase = new { id = "43" }, outcome = "Failed", state = "InProgress", completedDate = (string?)null }
