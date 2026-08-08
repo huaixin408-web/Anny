@@ -76,7 +76,11 @@ public sealed class ReadOnlyTfsClientTests
         Assert.Equal(2, stories.Count);
         Assert.Single(stories[0].DirectTestCaseLinks);
         Assert.Equal(21, stories[0].DirectTestCaseLinks[0].WorkItemId);
-        Assert.All(requests.Requests, request => Assert.Equal(HttpMethod.Get, request.Method));
+        Assert.Contains(requests.Requests, request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/wiql", StringComparison.Ordinal));
+        Assert.Contains(requests.Requests, request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/workitemsbatch", StringComparison.Ordinal));
+        Assert.All(requests.Requests.Where(request => !request.RequestUri!.AbsolutePath.EndsWith("/_apis/wit/wiql", StringComparison.Ordinal) &&
+                                                       !request.RequestUri.AbsolutePath.EndsWith("/_apis/wit/workitemsbatch", StringComparison.Ordinal)),
+            request => Assert.Equal(HttpMethod.Get, request.Method));
     }
 
     [Fact]

@@ -102,10 +102,7 @@ public sealed class TfsReadClient : ITfsReadClient
                 missing.Add("test-plans");
             }
 
-            var versionIsSupported = !string.IsNullOrWhiteSpace(serverVersion) &&
-                                     (serverVersion.Contains("2020", StringComparison.OrdinalIgnoreCase) ||
-                                      serverVersion.Contains("2022", StringComparison.OrdinalIgnoreCase) ||
-                                      serverVersion.Contains("6.0", StringComparison.OrdinalIgnoreCase));
+            var versionIsSupported = IsSupportedServerVersion(serverVersion);
             if (!versionIsSupported)
             {
                 missing.Add("server-version");
@@ -285,7 +282,10 @@ public sealed class TfsReadClient : ITfsReadClient
             }
         }
 
-        return results;
+        return results
+            .GroupBy(value => (value.TestCaseKey, value.TestPlanId, value.ResultId))
+            .Select(group => group.First())
+            .ToArray();
     }
 
     public async Task<TfsIterationDates?> GetIterationDates(
@@ -513,10 +513,12 @@ public sealed class TfsReadClient : ITfsReadClient
         return result;
     }
 
-    private static bool IsTestLink(string relation) =>
-        relation.Contains("Tests", StringComparison.OrdinalIgnoreCase) ||
-        relation.Contains("TestedBy", StringComparison.OrdinalIgnoreCase) ||
-        relation.Contains("Tested By", StringComparison.OrdinalIgnoreCase);
+    private static bool IsTestLink(string relation)
+    {
+        var normalized = relation.Replace(" ", string.Empty, StringComparison.Ordinal).ToLowerInvariant();
+        return System.Text.RegularExpressions.Regex.IsMatch(normalized, @"(?:^|[./])tests(?:-|$)") ||
+               System.Text.RegularExpressions.Regex.IsMatch(normalized, @"(?:^|[./])testedby(?:-|$)");
+    }
 
     private static bool IsUnder(string? actual, string expected)
     {
@@ -594,6 +596,19 @@ public sealed class TfsReadClient : ITfsReadClient
 
     private static string? SanitizeVersion(string? value) =>
         value is null ? null : new string(value.Where(character => char.IsLetterOrDigit(character) || character is '.' or '-' or '_').ToArray());
+
+    private static bool IsSupportedServerVersion(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Contains("2018", StringComparison.OrdinalIgnoreCase) || value.Contains("2019", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return value.Contains("2020", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("2022", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("6.0", StringComparison.OrdinalIgnoreCase) ||
+               System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d+(?:\.\d+)+$");
+    }
 
     private static Uri AddQuery(Uri uri, string name, string value)
     {

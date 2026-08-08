@@ -25,6 +25,19 @@ public sealed record TfsSyncConfiguration
         MappedCompletedStates = mappedCompletedStates ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 
+    public TfsSyncConfiguration(
+        Guid configVersion,
+        IReadOnlyCollection<TfsScope> scopes,
+        IReadOnlyCollection<TfsTestPlanSelection> testPlans,
+        IReadOnlyDictionary<string, WorkStatus> stateMappings)
+        : this(
+            configVersion,
+            scopes,
+            testPlans,
+            stateMappings.Where(value => value.Value == WorkStatus.Completed).Select(value => value.Key).ToHashSet(StringComparer.OrdinalIgnoreCase))
+    {
+    }
+
     public Guid ConfigVersion { get; }
     public IReadOnlyCollection<TfsScope> Scopes { get; }
     public IReadOnlyCollection<TfsTestPlanSelection> TestPlans { get; }
