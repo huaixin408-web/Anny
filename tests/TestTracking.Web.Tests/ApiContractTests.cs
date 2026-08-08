@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
@@ -178,6 +180,33 @@ public sealed class ApiContractTests
     }
 
     [Fact]
+    public async Task Challenge_preserves_authentication_header_and_problem_details()
+    {
+        var context = new DefaultHttpContext
+        {
+            Response = { Body = new MemoryStream() },
+        };
+        context.RequestServices = new ServiceCollection()
+            .AddSingleton<IAuthenticationService, NegotiateChallengeStub>()
+            .BuildServiceProvider();
+        var handler = new TestTracking.Web.Middleware.ProblemDetailsAuthorizationMiddlewareResultHandler();
+        var policy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+
+        await handler.HandleAsync(
+            _ => Task.CompletedTask,
+            context,
+            policy,
+            PolicyAuthorizationResult.Challenge());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (HttpStatusCode)context.Response.StatusCode);
+        Assert.Contains("Negotiate", context.Response.Headers["WWW-Authenticate"].ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("application/problem+json", context.Response.ContentType);
+        context.Response.Body.Position = 0;
+        var problem = await JsonSerializer.DeserializeAsync<JsonElement>(context.Response.Body);
+        Assert.Equal(401, problem.GetProperty("status").GetInt32());
+    }
+
+    [Fact]
     public async Task Story_extension_put_upserts_then_enforces_row_version()
     {
         using var factory = new ApiFactory();
@@ -241,6 +270,31 @@ internal sealed class ProductionApiFactory : WebApplicationFactory<Program>
             ["Authorization:AdminGroup"] = "TestTracking.Admin",
         }));
     }
+}
+
+internal sealed class NegotiateChallengeStub : IAuthenticationService
+{
+    public Task<AuthenticateResult> AuthenticateAsync(HttpContext context, string? scheme) =>
+        Task.FromResult(AuthenticateResult.NoResult());
+
+    public Task ChallengeAsync(HttpContext context, string? scheme, AuthenticationProperties? properties)
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        context.Response.Headers["WWW-Authenticate"] = "Negotiate";
+        return Task.CompletedTask;
+    }
+
+    public Task ForbidAsync(HttpContext context, string? scheme, AuthenticationProperties? properties)
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    }
+
+    public Task SignInAsync(HttpContext context, string? scheme, System.Security.Claims.ClaimsPrincipal principal, AuthenticationProperties? properties) =>
+        Task.CompletedTask;
+
+    public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) =>
+        Task.CompletedTask;
 }
 
 internal sealed class ApiFactory : WebApplicationFactory<Program>
