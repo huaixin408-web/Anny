@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using TestTracking.Application.Queries;
 using TestTracking.Web;
 using TestTracking.Web.Controllers;
+using TestTracking.Web.Sync;
 
 namespace TestTracking.Web.Tests;
 
@@ -327,6 +328,27 @@ public sealed class ApiContractTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("补充任务已创建", html);
+    }
+
+    [Fact]
+    public void Daily_sync_targets_0200_in_shanghai()
+    {
+        Assert.Equal(TimeSpan.FromHours(1), DailySyncHostedService.DelayUntilNextRun(new DateTimeOffset(2026, 8, 8, 1, 0, 0, TimeSpan.FromHours(8))));
+        Assert.Equal(TimeSpan.FromHours(23), DailySyncHostedService.DelayUntilNextRun(new DateTimeOffset(2026, 8, 8, 3, 0, 0, TimeSpan.FromHours(8))));
+    }
+
+    [Fact]
+    public async Task Disabled_sync_admin_retry_is_csrf_protected_and_honest()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-Test-User", "admin-1");
+        client.DefaultRequestHeaders.Add("X-Test-Role", "TestTracking.Access,TestTracking.Admin");
+        var page = await client.GetStringAsync("/Admin");
+        Assert.Contains("尚未配置 TFS 同步运行器", page);
+
+        var withoutToken = await client.PostAsync("/Admin?handler=Retry", new FormUrlEncodedContent([]));
+        Assert.Equal(HttpStatusCode.BadRequest, withoutToken.StatusCode);
     }
 
     private static async Task<string> GetCsrfTokenAsync(HttpClient client)

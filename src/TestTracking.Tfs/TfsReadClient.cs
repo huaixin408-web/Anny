@@ -78,7 +78,7 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
         int maxPageCount = 1000)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseDefaultCredentials = true };
         return new TfsReadClient(
             new HttpClient(handler, disposeHandler: true),
             options,

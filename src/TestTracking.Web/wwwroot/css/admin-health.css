@@ -1,0 +1,5 @@
+.health-details { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
+.health-details div { padding: 9px; background: var(--surface-2); border-radius: 6px; }
+.health-details dt { color: var(--muted); font-size: 12px; }
+.health-details dd { margin: 4px 0 0; overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", monospace; }
+.sync-runs .data-head, .sync-runs .data-row { grid-template-columns: 1fr .55fr 1fr 1.3fr 1.3fr; }

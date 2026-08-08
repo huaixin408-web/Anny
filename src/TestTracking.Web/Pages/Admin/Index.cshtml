@@ -2,8 +2,13 @@
 @model TestTracking.Web.Pages.Admin.IndexModel
 @{ ViewData["Title"] = "系统管理"; }
 <div class="page-heading"><div><p class="kicker">管理员</p><h1>系统管理</h1><p>同步范围、Test Plan、状态映射与成员身份将在部署配置完成后由此维护。</p></div></div>
+@if (!string.IsNullOrWhiteSpace(Model.Message)) { <div class="notice success" role="status">@Model.Message</div> }
 <div class="admin-grid">
-    <section class="panel"><div class="section-heading"><div><h2>同步状态</h2><p>每日 02:00 Asia/Shanghai</p></div><span class="status neutral">待接入</span></div><div class="empty compact-empty"><strong>尚未配置 TFS 同步运行器</strong><span>当前页面不创建模拟记录。完成服务账号、范围和 Test Plan 配置后显示真实运行状态。</span></div></section>
+    <section class="panel"><div class="section-heading"><div><h2>同步状态</h2><p>每日 02:00 Asia/Shanghai</p></div><span class="status neutral">@Model.Health.Status</span></div>
+        @if (!Model.Health.Enabled) { <div class="empty compact-empty"><strong>尚未配置 TFS 同步运行器</strong><span>当前页面不创建模拟记录。完成服务账号、范围和 Test Plan 配置后显示真实运行状态。</span></div> }
+        else { <dl class="health-details"><div><dt>上次尝试</dt><dd>@Time(Model.Health.LastAttempt)</dd></div><div><dt>上次成功</dt><dd>@Time(Model.Health.LastSuccess)</dd></div><div><dt>配置版本</dt><dd>@Model.Health.ConfigVersion</dd></div><div><dt>脱敏错误</dt><dd>@(Model.Health.Error ?? "无")</dd></div></dl><form method="post" asp-page-handler="Retry"><button class="button primary" type="submit" data-busy-text="正在同步">手动重试</button></form> }
+    </section>
     <section class="panel"><div class="section-heading"><div><h2>配置检查清单</h2><p>启用同步前必须全部通过</p></div></div><ul class="check-list"><li>部署秘密存储中的只读 TFS 凭据</li><li>Project、Area、Iteration 范围能力探测</li><li>Test Plan 与结果读取权限</li><li>TFS State 到网站状态的显式映射</li><li>AD 访问组与管理员组</li></ul></section>
 </div>
-<section class="panel"><div class="section-heading"><div><h2>同步记录</h2><p>保留 180 天摘要，失败继续展示上一成功快照</p></div></div><div class="empty"><strong>暂无同步记录</strong><span>管理接口与定时运行器将在部署阶段接入。本页不会提供无效的重试按钮。</span></div></section>
+<section class="panel"><div class="section-heading"><div><h2>同步记录</h2><p>最近 20 次摘要，完整记录保留 180 天</p></div></div>@if (Model.Health.Runs.Count == 0) { <div class="empty"><strong>暂无同步记录</strong><span>启用运行器后，计划同步与手动重试都会在此显示。</span></div> } else { <div class="data-table sync-runs"><div class="data-head"><span>尝试时间</span><span>状态</span><span>完成时间</span><span>配置版本</span><span>错误</span></div>@foreach (var run in Model.Health.Runs) { <div class="data-row"><span>@Time(run.AttemptedAt)</span><span class="status neutral">@run.Status</span><span>@Time(run.CompletedAt)</span><span>@run.ConfigVersion</span><span>@(run.Error ?? "无")</span></div> }</div> }</section>
+@functions { static string Time(DateTimeOffset? value) => value?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss") ?? "无"; }

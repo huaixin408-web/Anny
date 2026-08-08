@@ -7,7 +7,7 @@
     <a class="button primary" asp-page="/Meeting">进入周会模式</a>
 </div>
 <partial name="_FilterForm" model="Model" />
-<aside class="sync-health" aria-label="TFS 数据同步状态"><div><strong>TFS 数据状态</strong><span>等待首次成功同步</span></div><p>配置同步运行器后，这里将显示上次尝试、上次成功、数据年龄和配置版本。</p><span>请联系管理员</span></aside>
+<aside class="sync-health" aria-label="TFS 数据同步状态"><div><strong>TFS 数据状态</strong><span>@Model.SyncHealth.Status</span></div>@if (Model.SyncHealth.Enabled) { <p>上次成功 @Time(Model.SyncHealth.LastSuccess)，数据年龄 @Age(Model.SyncHealth.LastSuccess)，配置 @Model.SyncHealth.ConfigVersion</p> } else { <p>配置同步运行器后，这里将显示上次尝试、上次成功、数据年龄和配置版本。</p> }<span>请联系管理员</span></aside>
 
 <section class="metric-grid" aria-label="核心指标">
     <article><span>活跃任务</span><strong>@Model.Dashboard.Metrics.Active</strong><small>待开始、进行中或阻塞</small></article>
@@ -39,4 +39,4 @@
     else { <div class="data-table"><div class="data-head"><span>任务</span><span>状态</span><span>负责人</span><span>计划结束</span><span>用例</span></div>@foreach (var task in Model.Dashboard.Recent.Take(10)) { <div class="data-row"><div><strong>@task.Title</strong><small>@DashboardPageModel.SourceText(task.Source) · @(task.ProjectName ?? "未分配项目")</small></div><span class="status status-@task.Status?.ToString().ToLowerInvariant()">@Model.StatusText(task.Status)</span><span>@(task.TestOwnerName ?? "未分配")</span><span>@DashboardPageModel.DateText(task.PlannedEnd)</span><span>@(task.TfsTestSummary is null ? "-" : $"{task.TfsTestSummary.Passed}/{task.TfsTestSummary.Total}")</span></div> }</div> }
 </section>
 
-@functions { static string ReasonText(string value) => value switch { "blocked" => "阻塞", "overdue" => "逾期", "unassigned" => "未分配", "stale7x24" => "7天未更新", "unmapped" => "状态待处理", _ => value }; }
+@functions { static string ReasonText(string value) => value switch { "blocked" => "阻塞", "overdue" => "逾期", "unassigned" => "未分配", "stale7x24" => "7天未更新", "unmapped" => "状态待处理", _ => value }; static string Time(DateTimeOffset? value) => value?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm") ?? "无"; static string Age(DateTimeOffset? value) { if (value is null) return "无"; var age = DateTimeOffset.UtcNow - value.Value; return age.TotalDays >= 1 ? $"{(int)age.TotalDays} 天" : age.TotalHours >= 1 ? $"{(int)age.TotalHours} 小时" : $"{Math.Max(0, (int)age.TotalMinutes)} 分钟"; } }

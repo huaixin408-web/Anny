@@ -13,6 +13,8 @@ using TestTracking.Infrastructure.Queries;
 using TestTracking.Web;
 using TestTracking.Web.Authentication;
 using TestTracking.Web.Middleware;
+using TestTracking.Web.Sync;
+using TestTracking.Tfs;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -98,6 +100,34 @@ else
 }
 
 builder.Services.AddSingleton<IUnifiedTaskQuery, UnifiedTaskQueryService>();
+
+var syncOptions = builder.Configuration.GetSection("TfsSync").Get<SyncRuntimeOptions>() ?? new SyncRuntimeOptions();
+if (!syncOptions.Enabled)
+{
+    builder.Services.AddSingleton<ISyncRuntime, DisabledSyncRuntime>();
+}
+else
+{
+    if (useInMemoryDemo || string.IsNullOrWhiteSpace(syncOptions.BaseUrl) || string.IsNullOrWhiteSpace(syncOptions.Collection) ||
+        string.IsNullOrWhiteSpace(syncOptions.Project) || syncOptions.CollectionId == Guid.Empty || syncOptions.ProjectId == Guid.Empty ||
+        syncOptions.ConfigVersion == Guid.Empty || syncOptions.Scopes.Count == 0 || syncOptions.TestPlanIds.Count == 0 || syncOptions.StateMappings.Count == 0)
+    {
+        throw new InvalidOperationException("Enabled TfsSync requires production SQL mode, connection values, IDs, at least one scope and at least one Test Plan.");
+    }
+
+    var connection = new TfsConnectionOptions(syncOptions.BaseUrl, syncOptions.Collection, syncOptions.Project, secretReference: null);
+    var scopes = syncOptions.Scopes.Select(scope => new TfsScope(syncOptions.CollectionId, syncOptions.ProjectId, scope.Area, scope.Iteration)).ToArray();
+    var plans = syncOptions.TestPlanIds.Distinct().Select(plan => new TfsTestPlanSelection(plan, syncOptions.CollectionId, syncOptions.ProjectId)).ToArray();
+    var configuration = new TfsSyncConfiguration(syncOptions.ConfigVersion, scopes, plans, syncOptions.StateMappings);
+    builder.Services.AddSingleton(syncOptions);
+    builder.Services.AddSingleton(configuration);
+    builder.Services.AddSingleton<ITfsReadClient>(_ => TfsReadClient.Create(connection));
+    builder.Services.AddSingleton<ISyncSnapshotStore>(services => new EfSyncSnapshotStore(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
+    builder.Services.AddSingleton<ISyncLeaseProvider>(services => new SqlServerSyncLeaseProvider(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
+    builder.Services.AddSingleton<SyncCoordinator>();
+    builder.Services.AddSingleton<ISyncRuntime, ConfiguredSyncRuntime>();
+    builder.Services.AddHostedService<DailySyncHostedService>();
+}
 
 var app = builder.Build();
 app.UseMiddleware<ExceptionProblemDetailsMiddleware>();
