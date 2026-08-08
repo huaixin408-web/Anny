@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -13,6 +14,7 @@ public sealed class TfsReadClient : ITfsReadClient
     private readonly TfsConnectionOptions _options;
     private readonly ReadOnlyRequestPolicy _policy;
     private readonly TfsWiqlBuilder _wiqlBuilder;
+    private readonly ConcurrentDictionary<string, Guid> _projectIds = new(StringComparer.OrdinalIgnoreCase);
 
     public TfsReadClient(
         HttpClient httpClient,
@@ -24,6 +26,7 @@ public sealed class TfsReadClient : ITfsReadClient
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _policy = policy ?? new ReadOnlyRequestPolicy();
         _wiqlBuilder = wiqlBuilder ?? new TfsWiqlBuilder();
+        _projectIds[options.Project] = Guid.Empty;
     }
 
     public Task<TfsCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default) => ProbeCapabilities(cancellationToken);
@@ -77,7 +80,7 @@ public sealed class TfsReadClient : ITfsReadClient
             using var workItem = await SendGetAsync(
                 Relative("_apis/wit/workitems/1?api-version=" + _options.ApiVersion), cancellationToken)
                 .ConfigureAwait(false);
-            workItems = workItem.IsSuccessStatusCode || workItem.StatusCode == HttpStatusCode.NotFound;
+            workItems = workItem.IsSuccessStatusCode;
             if (!workItems)
             {
                 missing.Add("work-items");
@@ -86,17 +89,17 @@ public sealed class TfsReadClient : ITfsReadClient
             using var runsResponse = await SendGetAsync(
                 Relative("_apis/test/runs?planId=0&api-version=" + _options.ApiVersion), cancellationToken)
                 .ConfigureAwait(false);
-            runs = runsResponse.IsSuccessStatusCode || runsResponse.StatusCode == HttpStatusCode.NotFound;
+            runs = runsResponse.IsSuccessStatusCode;
             if (!runs)
             {
                 missing.Add("test-runs");
             }
 
-            // A plan endpoint is separate on Server and can return 404 for an empty plan set.
+            // Test Plan APIs use the shared Server 2020/2022 route.
             using var plansResponse = await SendGetAsync(
-                Relative("_apis/testplan/plans?api-version=" + _options.ApiVersion), cancellationToken)
+                Relative("_apis/test/plans?api-version=" + _options.ApiVersion), cancellationToken)
                 .ConfigureAwait(false);
-            plans = plansResponse.IsSuccessStatusCode || plansResponse.StatusCode == HttpStatusCode.NotFound;
+            plans = plansResponse.IsSuccessStatusCode;
             if (!plans)
             {
                 missing.Add("test-plans");
@@ -148,40 +151,43 @@ public sealed class TfsReadClient : ITfsReadClient
         }
 
         var stories = new List<TfsStory>();
-        foreach (var batch in workItemIds.Keys.Chunk(200))
+        foreach (var projectIds in workItemIds.Keys.GroupBy(key => (key.CollectionId, key.ProjectId)))
         {
-            var response = await ReadWorkItemsBatchAsync(batch, cancellationToken).ConfigureAwait(false);
-            foreach (var item in response)
+            foreach (var batch in projectIds.Chunk(200))
             {
-                var key = TfsStableKey.Create(item.CollectionId, item.ProjectId, item.Id);
-                var fields = item.Fields;
-                var relations = ParseRelations(item.Relations, key.CollectionId, key.ProjectId);
-                var direct = relations
-                    .Where(link => IsTestLink(link.Relation))
-                    .Select(link => link.Target)
-                    .Distinct()
-                    .ToArray();
-                var scoped = workItemIds[(item.CollectionId, item.ProjectId, item.Id)];
-                var matched = scopes.Where(scope =>
-                        scope.CollectionId == item.CollectionId && scope.ProjectId == item.ProjectId &&
-                        IsUnder(GetString(fields, "System.AreaPath"), scope.AreaPath) &&
-                        IsUnder(GetString(fields, "System.IterationPath"), scope.IterationPath))
-                    .Select(scope => scope.ScopeId)
-                    .ToHashSet();
-                if (matched.Count == 0)
+                var response = await ReadWorkItemsBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+                foreach (var item in response)
                 {
-                    matched = scoped;
-                }
+                    var key = TfsStableKey.Create(item.CollectionId, item.ProjectId, item.Id);
+                    var fields = item.Fields;
+                    var relations = await ParseRelationsAsync(item.Relations, key.CollectionId, key.ProjectId, cancellationToken).ConfigureAwait(false);
+                    var direct = relations
+                        .Where(link => IsTestLink(link.Relation))
+                        .Select(link => link.Target)
+                        .Distinct()
+                        .ToArray();
+                    var scoped = workItemIds[(item.CollectionId, item.ProjectId, item.Id)];
+                    var matched = scopes.Where(scope =>
+                            scope.CollectionId == item.CollectionId && scope.ProjectId == item.ProjectId &&
+                            IsUnder(GetString(fields, "System.AreaPath"), scope.AreaPath) &&
+                            IsUnder(GetString(fields, "System.IterationPath"), scope.IterationPath))
+                        .Select(scope => scope.ScopeId)
+                        .ToHashSet();
+                    if (matched.Count == 0)
+                    {
+                        matched = scoped;
+                    }
 
-                stories.Add(new TfsStory(
-                    key,
-                    GetString(fields, "System.Title"),
-                    GetString(fields, "System.State"),
-                    GetDate(fields, "System.ChangedDate"),
-                    fields,
-                    relations,
-                    direct,
-                    matched));
+                    stories.Add(new TfsStory(
+                        key,
+                        GetString(fields, "System.Title"),
+                        GetString(fields, "System.State"),
+                        GetDate(fields, "System.ChangedDate"),
+                        fields,
+                        relations,
+                        direct,
+                        matched));
+                }
             }
         }
 
@@ -199,18 +205,18 @@ public sealed class TfsReadClient : ITfsReadClient
         CancellationToken cancellationToken = default)
     {
         var uri = Relative($"_apis/wit/workItems/{storyKey.WorkItemId}/revisions?api-version={_options.ApiVersion}", storyKey.ProjectId);
-        using var response = await SendGetAsync(uri, cancellationToken).ConfigureAwait(false);
-        await EnsureSuccessAsync(response).ConfigureAwait(false);
-        using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        return ReadArray(document.RootElement).Select(value =>
+        var revisions = new List<TfsStoryRevision>();
+        await foreach (var value in ReadPagedListValuesAsync(uri, cancellationToken))
         {
             var fields = ReadFields(value);
-            return new TfsStoryRevision(
+            revisions.Add(new TfsStoryRevision(
                 GetInt(value, "rev"),
                 GetString(fields, "System.State"),
                 GetDate(fields, "System.ChangedDate"),
-                fields);
-        }).ToArray();
+                fields));
+        }
+
+        return revisions;
     }
 
     public async Task<IReadOnlyList<TfsWorkItemLink>> GetLinkedTestCases(
@@ -228,7 +234,7 @@ public sealed class TfsReadClient : ITfsReadClient
                 foreach (var item in response)
                 {
                     var storyKey = TfsStableKey.Create(item.CollectionId, item.ProjectId, item.Id);
-                    links.AddRange(ParseRelations(item.Relations, storyKey.CollectionId, storyKey.ProjectId).Where(link => IsTestLink(link.Relation)));
+                    links.AddRange((await ParseRelationsAsync(item.Relations, storyKey.CollectionId, storyKey.ProjectId, cancellationToken).ConfigureAwait(false)).Where(link => IsTestLink(link.Relation)));
                 }
             }
         }
@@ -242,7 +248,7 @@ public sealed class TfsReadClient : ITfsReadClient
     {
         var runsUri = Relative($"_apis/test/runs?planId={plan.PlanId}&api-version={_options.ApiVersion}", plan.ProjectId);
         var results = new List<TfsTestResult>();
-        await foreach (var run in ReadPagedValuesAsync(runsUri, cancellationToken))
+        await foreach (var run in ReadPagedListValuesAsync(runsUri, cancellationToken))
         {
             var runId = GetInt(run, "id");
             if (runId <= 0)
@@ -251,7 +257,7 @@ public sealed class TfsReadClient : ITfsReadClient
             }
 
             var resultUri = Relative($"_apis/test/runs/{runId}/results?api-version={_options.ApiVersion}", plan.ProjectId);
-            await foreach (var result in ReadPagedValuesAsync(resultUri, cancellationToken))
+            await foreach (var result in ReadPagedListValuesAsync(resultUri, cancellationToken))
             {
                 var outcome = MapOutcome(GetString(result, "outcome"));
                 var state = GetString(result, "state");
@@ -292,7 +298,8 @@ public sealed class TfsReadClient : ITfsReadClient
         TfsScope scope,
         CancellationToken cancellationToken = default)
     {
-        var encodedPath = string.Join("/", scope.IterationPath.Split('\\', StringSplitOptions.RemoveEmptyEntries)
+        var rootlessPath = StripIterationProjectRoot(scope.IterationPath);
+        var encodedPath = string.Join("/", rootlessPath.Split('\\', StringSplitOptions.RemoveEmptyEntries)
             .Select(Uri.EscapeDataString));
         var uri = Relative($"_apis/wit/classificationnodes/Iterations/{encodedPath}?api-version={_options.ApiVersion}", scope.ProjectId);
         using var response = await SendGetAsync(uri, cancellationToken).ConfigureAwait(false);
@@ -353,12 +360,13 @@ public sealed class TfsReadClient : ITfsReadClient
 
         var project = ids[0].ProjectId;
         var uri = Relative("_apis/wit/workitemsbatch?api-version=" + _options.ApiVersion, project);
-        using var response = await SendPostJsonAsync(uri, new
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ids = ids.Select(value => value.Id).Distinct().ToArray(),
-            fields = new[] { "System.Id", "System.Title", "System.State", "System.ChangedDate", "System.AreaPath", "System.IterationPath" },
-            @expand = "Relations"
-        }, cancellationToken).ConfigureAwait(false);
+            ["ids"] = ids.Select(value => value.Id).Distinct().ToArray(),
+            ["fields"] = new[] { "System.Id", "System.Title", "System.State", "System.ChangedDate", "System.AreaPath", "System.IterationPath", "System.TeamProject" },
+            ["$expand"] = "Relations",
+        };
+        using var response = await SendPostJsonAsync(uri, payload, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
         var raw = new List<RawWorkItem>();
@@ -380,6 +388,44 @@ public sealed class TfsReadClient : ITfsReadClient
         }
 
         return raw;
+    }
+
+    private async IAsyncEnumerable<JsonElement> ReadPagedListValuesAsync(
+        Uri firstUri,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        const int pageSize = 200;
+        var skip = 0;
+        var fingerprints = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
+        {
+            var pageUri = AddQuery(AddQuery(firstUri, "$skip", skip.ToString(CultureInfo.InvariantCulture)), "$top", pageSize.ToString(CultureInfo.InvariantCulture));
+            using var response = await SendGetAsync(pageUri, cancellationToken).ConfigureAwait(false);
+            await EnsureSuccessAsync(response).ConfigureAwait(false);
+            using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+            var values = ReadArray(document.RootElement);
+            var fingerprint = string.Join('|', values.Select(value => value.GetRawText()));
+            if (!fingerprints.Add(fingerprint) && values.Count >= pageSize)
+            {
+                yield break;
+            }
+
+            foreach (var value in values)
+            {
+                yield return value.Clone();
+            }
+
+            if (values.Count < pageSize)
+            {
+                yield break;
+            }
+
+            skip += pageSize;
+            if (skip > 1_000_000)
+            {
+                yield break;
+            }
+        }
     }
 
     private async IAsyncEnumerable<JsonElement> ReadPagedValuesAsync(
@@ -438,6 +484,23 @@ public sealed class TfsReadClient : ITfsReadClient
         return new Uri(_options.BaseUri, relative);
     }
 
+    private Uri CollectionRelative(string path)
+    {
+        var collection = Uri.EscapeDataString(_options.Collection);
+        return new Uri(_options.BaseUri, $"{collection}/{path.TrimStart('/')}");
+    }
+
+    private string StripIterationProjectRoot(string path)
+    {
+        var segments = path.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length > 1 && segments[0].Equals(_options.Project, StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Join('\\', segments.Skip(1));
+        }
+
+        return path;
+    }
+
     private static Task EnsureSuccessAsync(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
@@ -490,7 +553,11 @@ public sealed class TfsReadClient : ITfsReadClient
         _ => value.Clone(),
     };
 
-    private static IReadOnlyList<TfsWorkItemLink> ParseRelations(JsonElement relations, Guid collectionId, Guid projectId)
+    private async Task<IReadOnlyList<TfsWorkItemLink>> ParseRelationsAsync(
+        JsonElement relations,
+        Guid collectionId,
+        Guid sourceProjectId,
+        CancellationToken cancellationToken)
     {
         if (relations.ValueKind != JsonValueKind.Array)
         {
@@ -507,10 +574,78 @@ public sealed class TfsReadClient : ITfsReadClient
                 continue;
             }
 
-            result.Add(new TfsWorkItemLink(rel, TfsStableKey.Create(collectionId, projectId, id)));
+            var targetProjectId = await ResolveRelationProjectIdAsync(url, collectionId, sourceProjectId, cancellationToken).ConfigureAwait(false);
+            if (targetProjectId == Guid.Empty)
+            {
+                continue;
+            }
+
+            result.Add(new TfsWorkItemLink(rel, TfsStableKey.Create(collectionId, targetProjectId, id)));
         }
 
         return result;
+    }
+
+    private async Task<Guid> ResolveRelationProjectIdAsync(
+        string url,
+        Guid collectionId,
+        Guid sourceProjectId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetRelationProjectToken(url, out var token) || token.Length == 0)
+        {
+            return sourceProjectId;
+        }
+
+        if (Guid.TryParse(token, out var projectId))
+        {
+            return projectId;
+        }
+
+        if (string.Equals(token, _options.Project, StringComparison.OrdinalIgnoreCase))
+        {
+            return sourceProjectId;
+        }
+
+        if (_projectIds.TryGetValue(token, out var cached) && cached != Guid.Empty)
+        {
+            return cached;
+        }
+
+        using var response = await SendGetAsync(CollectionRelative($"_apis/projects/{Uri.EscapeDataString(token)}?api-version={_options.ApiVersion}"), cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return Guid.Empty;
+        }
+
+        using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+        var value = TryGetString(document.RootElement, "id");
+        if (!Guid.TryParse(value, out var resolved))
+        {
+            return Guid.Empty;
+        }
+
+        _projectIds[token] = resolved;
+        return resolved;
+    }
+
+    private static bool TryGetRelationProjectToken(string url, out string token)
+    {
+        token = string.Empty;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var apiIndex = Array.FindIndex(segments, value => value.Equals("_apis", StringComparison.OrdinalIgnoreCase));
+        if (apiIndex <= 0)
+        {
+            return false;
+        }
+
+        token = Uri.UnescapeDataString(segments[apiIndex - 1]);
+        return true;
     }
 
     private static bool IsTestLink(string relation)
@@ -604,10 +739,16 @@ public sealed class TfsReadClient : ITfsReadClient
             return false;
         }
 
-        return value.Contains("2020", StringComparison.OrdinalIgnoreCase) ||
-               value.Contains("2022", StringComparison.OrdinalIgnoreCase) ||
-               value.Contains("6.0", StringComparison.OrdinalIgnoreCase) ||
-               System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d+(?:\.\d+)+$");
+        if (value.Contains("Azure DevOps Server 2020", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("Azure DevOps Server 2022", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("2020", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("2022", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var match = System.Text.RegularExpressions.Regex.Match(value, @"^(?<major>\d+)(?:\.\d+)+$");
+        return match.Success && int.TryParse(match.Groups["major"].Value, out var major) && major is 17 or 18 or 19;
     }
 
     private static Uri AddQuery(Uri uri, string name, string value)
