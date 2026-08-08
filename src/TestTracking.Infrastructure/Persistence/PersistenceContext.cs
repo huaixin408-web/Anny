@@ -49,7 +49,10 @@ public sealed class TrackingDbContext : DbContext
     public DbSet<TestPlanSelectionEntity> TestPlanSelections => Set<TestPlanSelectionEntity>();
     public DbSet<StateMappingEntity> StateMappings => Set<StateMappingEntity>();
     public DbSet<IdentityMappingEntity> IdentityMappings => Set<IdentityMappingEntity>();
-    public DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
+    internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
+
+    public IQueryable<AuditEventEntity> QueryAuditEvents() =>
+        Set<AuditEventEntity>().AsNoTracking();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -63,18 +66,46 @@ public sealed class TrackingDbContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        ConvertLocalTaskDeletesToSoftDeletes();
-        AddAuditEvents();
-        return base.SaveChanges(acceptAllChangesOnSuccess);
+        var auditEvents = new List<AuditEventEntity>();
+        try
+        {
+            ConvertLocalTaskDeletesToSoftDeletes();
+            TouchOwnersForDirectTagChanges();
+            auditEvents.AddRange(AddAuditEvents());
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+        catch
+        {
+            DetachAuditEvents(auditEvents);
+            throw;
+        }
     }
 
     public override Task<int> SaveChangesAsync(
         bool acceptAllChangesOnSuccess,
         CancellationToken cancellationToken = default)
     {
-        ConvertLocalTaskDeletesToSoftDeletes();
-        AddAuditEvents();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        return SaveChangesAsyncCore(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private async Task<int> SaveChangesAsyncCore(
+        bool acceptAllChangesOnSuccess,
+        CancellationToken cancellationToken)
+    {
+        var auditEvents = new List<AuditEventEntity>();
+        try
+        {
+            ConvertLocalTaskDeletesToSoftDeletes();
+            TouchOwnersForDirectTagChanges();
+            auditEvents.AddRange(AddAuditEvents());
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            DetachAuditEvents(auditEvents);
+            throw;
+        }
     }
 
     private static void ConfigureUsers(EntityTypeBuilder<TrackedUserEntity> entity)
@@ -120,9 +151,6 @@ public sealed class TrackingDbContext : DbContext
         tag.HasKey(value => new { value.LocalTaskId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.LocalTaskId, value.NormalizedName })
-            .IsUnique()
-            .HasDatabaseName("IX_LocalTaskTags_LocalTaskId_NormalizedName");
     }
 
     private static void ConfigureStoryExtensions(EntityTypeBuilder<StoryExtensionEntity> entity)
@@ -142,9 +170,6 @@ public sealed class TrackingDbContext : DbContext
         tag.HasKey(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName })
-            .IsUnique()
-            .HasDatabaseName("IX_StoryExtensionTags_Story_NormalizedName");
     }
 
     private static void ConfigureConfiguration(ModelBuilder modelBuilder)
@@ -263,7 +288,7 @@ public sealed class TrackingDbContext : DbContext
         }
     }
 
-    private void AddAuditEvents()
+    private IReadOnlyList<AuditEventEntity> AddAuditEvents()
     {
         ChangeTracker.DetectChanges();
         var candidates = ChangeTracker.Entries()
@@ -271,10 +296,85 @@ public sealed class TrackingDbContext : DbContext
             .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             .ToArray();
 
+        var auditEvents = new List<AuditEventEntity>(candidates.Length);
         foreach (var entry in candidates)
         {
-            AuditEvents.Add(CreateAuditEvent(entry));
+            var auditEvent = CreateAuditEvent(entry);
+            AuditEvents.Add(auditEvent);
+            auditEvents.Add(auditEvent);
         }
+
+        return auditEvents;
+    }
+
+    private void DetachAuditEvents(IEnumerable<AuditEventEntity> auditEvents)
+    {
+        foreach (var auditEvent in auditEvents)
+        {
+            Entry(auditEvent).State = EntityState.Detached;
+        }
+    }
+
+    private void TouchOwnersForDirectTagChanges()
+    {
+        ChangeTracker.DetectChanges();
+        var localTaskTagChanges = ChangeTracker.Entries<LocalTaskTagEntity>()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Deleted)
+            .ToArray();
+        var storyTagChanges = ChangeTracker.Entries<StoryExtensionTagEntity>()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Deleted)
+            .ToArray();
+
+        foreach (var tagEntry in localTaskTagChanges)
+        {
+            var owner = tagEntry.Entity.LocalTask;
+            var ownerEntry = owner is null
+                ? ChangeTracker.Entries<LocalTaskEntity>()
+                    .SingleOrDefault(entry => entry.Entity.Id == tagEntry.Entity.LocalTaskId)
+                : Entry(owner);
+            if (ownerEntry is null || ownerEntry.State == EntityState.Detached)
+            {
+                throw new InvalidOperationException(
+                    $"A LocalTaskEntity owner must be tracked when changing tag '{tagEntry.Entity.NormalizedName}' directly.");
+            }
+
+            TouchOwner(ownerEntry, nameof(LocalTaskEntity.LastHumanUpdatedAt));
+        }
+
+        foreach (var tagEntry in storyTagChanges)
+        {
+            var owner = tagEntry.Entity.StoryExtension;
+            var ownerEntry = owner is null
+                ? ChangeTracker.Entries<StoryExtensionEntity>()
+                    .SingleOrDefault(entry =>
+                        entry.Entity.CollectionId == tagEntry.Entity.CollectionId &&
+                        entry.Entity.ProjectId == tagEntry.Entity.ProjectId &&
+                        entry.Entity.WorkItemId == tagEntry.Entity.WorkItemId)
+                : Entry(owner);
+            if (ownerEntry is null || ownerEntry.State == EntityState.Detached)
+            {
+                throw new InvalidOperationException(
+                    $"A StoryExtensionEntity owner must be tracked when changing tag '{tagEntry.Entity.NormalizedName}' directly.");
+            }
+
+            TouchOwner(ownerEntry, nameof(StoryExtensionEntity.LastHumanUpdatedAt));
+        }
+    }
+
+    private void TouchOwner(EntityEntry ownerEntry, string timestampPropertyName)
+    {
+        if (ownerEntry.State == EntityState.Added)
+        {
+            return;
+        }
+
+        var timestamp = ownerEntry.Property(timestampPropertyName);
+        if (timestamp.CurrentValue is DateTimeOffset current && current < _timeProvider.UtcNow)
+        {
+            timestamp.CurrentValue = _timeProvider.UtcNow;
+        }
+
+        timestamp.IsModified = true;
     }
 
     private AuditEventEntity CreateAuditEvent(EntityEntry entry)

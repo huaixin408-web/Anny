@@ -25,14 +25,12 @@ public sealed class TrackingDbContextModelTests
         Assert.Equal(2000, story.FindProperty(nameof(StoryExtensionEntity.Notes))!.GetMaxLength());
 
         var tag = context.Model.FindEntityType(typeof(LocalTaskTagEntity))!;
-        Assert.Contains(tag.GetIndexes(), index =>
-            index.IsUnique &&
+        Assert.DoesNotContain(tag.GetIndexes(), index =>
             index.Properties.Select(property => property.Name).SequenceEqual(
                 [nameof(LocalTaskTagEntity.LocalTaskId), nameof(LocalTaskTagEntity.NormalizedName)]));
 
         var storyTag = context.Model.FindEntityType(typeof(StoryExtensionTagEntity))!;
-        Assert.Contains(storyTag.GetIndexes(), index =>
-            index.IsUnique &&
+        Assert.DoesNotContain(storyTag.GetIndexes(), index =>
             index.Properties.Select(property => property.Name).SequenceEqual(
                 [
                     nameof(StoryExtensionTagEntity.CollectionId),

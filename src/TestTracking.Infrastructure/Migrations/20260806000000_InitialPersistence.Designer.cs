@@ -72,9 +72,6 @@ internal static class InitialPersistenceModel
         tag.HasKey(value => new { value.LocalTaskId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.LocalTaskId, value.NormalizedName })
-            .IsUnique()
-            .HasDatabaseName("IX_LocalTaskTags_LocalTaskId_NormalizedName");
     }
 
     private static void ConfigureStoryExtensions(EntityTypeBuilder<StoryExtensionEntity> entity)
@@ -94,9 +91,6 @@ internal static class InitialPersistenceModel
         tag.HasKey(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName });
         tag.Property(value => value.Name).HasMaxLength(50).IsRequired();
         tag.Property(value => value.NormalizedName).HasMaxLength(50).IsRequired();
-        tag.HasIndex(value => new { value.CollectionId, value.ProjectId, value.WorkItemId, value.NormalizedName })
-            .IsUnique()
-            .HasDatabaseName("IX_StoryExtensionTags_Story_NormalizedName");
     }
 
     private static void ConfigureConfiguration(ModelBuilder modelBuilder)

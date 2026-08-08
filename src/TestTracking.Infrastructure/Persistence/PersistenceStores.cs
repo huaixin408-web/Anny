@@ -40,7 +40,7 @@ public sealed class LocalTaskStore
         await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task UpdateAsync(
+    public async Task<byte[]> UpdateAsync(
         LocalTaskEntity task,
         byte[] expectedRowVersion,
         CancellationToken cancellationToken = default)
@@ -56,8 +56,9 @@ public sealed class LocalTaskStore
             ?? throw new KeyNotFoundException($"Local task '{task.Id}' was not found.");
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
-        _context.Entry(current).CurrentValues.SetValues(task);
-        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
+        var hasLastHumanUpdatedAtInput = ApplyBusinessValues(current, task);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified =
+            hasLastHumanUpdatedAtInput;
         var normalizedTags = requestedTags
             .Select(tag => LocalTaskTagEntity.Create(task.Id, tag))
             .ToDictionary(tag => tag.NormalizedName, StringComparer.Ordinal);
@@ -77,9 +78,10 @@ public sealed class LocalTaskStore
         }
 
         await SaveWithConcurrencyTranslation(task.Id.ToString(), cancellationToken).ConfigureAwait(false);
+        return current.RowVersion.ToArray();
     }
 
-    public async Task SoftDeleteAsync(
+    public async Task<byte[]> SoftDeleteAsync(
         Guid id,
         byte[] expectedRowVersion,
         DateTimeOffset deletedAt,
@@ -96,9 +98,10 @@ public sealed class LocalTaskStore
         task.DeletedAt = deletedAt;
         task.LastHumanUpdatedAt = deletedAt;
         await SaveWithConcurrencyTranslation(id.ToString(), cancellationToken).ConfigureAwait(false);
+        return task.RowVersion.ToArray();
     }
 
-    public async Task RestoreAsync(
+    public async Task<byte[]> RestoreAsync(
         Guid id,
         byte[] expectedRowVersion,
         DateTimeOffset restoredAt,
@@ -116,6 +119,7 @@ public sealed class LocalTaskStore
         task.DeletedAt = null;
         task.LastHumanUpdatedAt = restoredAt;
         await SaveWithConcurrencyTranslation(id.ToString(), cancellationToken).ConfigureAwait(false);
+        return task.RowVersion.ToArray();
     }
 
     private async Task SaveWithConcurrencyTranslation(string objectId, CancellationToken cancellationToken)
@@ -126,8 +130,44 @@ public sealed class LocalTaskStore
         }
         catch (DbUpdateConcurrencyException exception)
         {
-            throw new PersistenceConcurrencyException(nameof(LocalTaskEntity), objectId, exception);
+            if (exception.Entries.Any(entry =>
+                    entry.Entity is LocalTaskEntity task && task.Id.ToString() == objectId))
+            {
+                throw new PersistenceConcurrencyException(nameof(LocalTaskEntity), objectId, exception);
+            }
+
+            throw;
         }
+    }
+
+    private static bool ApplyBusinessValues(LocalTaskEntity current, LocalTaskEntity requested)
+    {
+        current.Title = requested.Title;
+        current.TestOwnerId = requested.TestOwnerId;
+        current.Status = requested.Status;
+        current.PercentComplete = requested.PercentComplete;
+        current.PreviousNonCompletedPercent = requested.PreviousNonCompletedPercent;
+        current.PlannedStart = requested.PlannedStart;
+        current.PlannedEnd = requested.PlannedEnd;
+        current.Priority = requested.Priority;
+        current.LinkedStoryCollectionId = requested.LinkedStoryCollectionId;
+        current.LinkedStoryProjectId = requested.LinkedStoryProjectId;
+        current.LinkedStoryWorkItemId = requested.LinkedStoryWorkItemId;
+        current.CurrentBlockReason = requested.CurrentBlockReason;
+        current.Notes = requested.Notes;
+        current.CompletedAt = requested.CompletedAt;
+        current.CancelledAt = requested.CancelledAt;
+        if (requested.LastHumanUpdatedAt == default)
+        {
+            return false;
+        }
+
+        if (requested.LastHumanUpdatedAt > current.LastHumanUpdatedAt)
+        {
+            current.LastHumanUpdatedAt = requested.LastHumanUpdatedAt;
+        }
+
+        return requested.LastHumanUpdatedAt >= current.LastHumanUpdatedAt;
     }
 
     private static void ValidateRowVersion(byte[] rowVersion)
@@ -162,7 +202,7 @@ public sealed class StoryExtensionStore
         await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task UpdateAsync(
+    public async Task<byte[]> UpdateAsync(
         StoryExtensionEntity story,
         byte[] expectedRowVersion,
         CancellationToken cancellationToken = default)
@@ -186,8 +226,9 @@ public sealed class StoryExtensionStore
             ?? throw new KeyNotFoundException($"Story extension '{FormatKey(story)}' was not found.");
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
-        _context.Entry(current).CurrentValues.SetValues(story);
-        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
+        var hasLastHumanUpdatedAtInput = ApplyBusinessValues(current, story);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified =
+            hasLastHumanUpdatedAtInput;
         var normalizedTags = requestedTags
             .Select(tag => StoryExtensionTagEntity.Create(
                 story.CollectionId,
@@ -210,17 +251,51 @@ public sealed class StoryExtensionStore
             }
         }
 
+        await SaveWithConcurrencyTranslation(story, cancellationToken).ConfigureAwait(false);
+        return current.RowVersion.ToArray();
+    }
+
+    private async Task SaveWithConcurrencyTranslation(
+        StoryExtensionEntity story,
+        CancellationToken cancellationToken)
+    {
         try
         {
             await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (DbUpdateConcurrencyException exception)
         {
-            throw new PersistenceConcurrencyException(
-                nameof(StoryExtensionEntity),
-                FormatKey(story),
-                exception);
+            if (exception.Entries.Any(entry =>
+                    entry.Entity is StoryExtensionEntity current &&
+                    current.CollectionId == story.CollectionId &&
+                    current.ProjectId == story.ProjectId &&
+                    current.WorkItemId == story.WorkItemId))
+            {
+                throw new PersistenceConcurrencyException(
+                    nameof(StoryExtensionEntity),
+                    FormatKey(story),
+                    exception);
+            }
+
+            throw;
         }
+    }
+
+    private static bool ApplyBusinessValues(StoryExtensionEntity current, StoryExtensionEntity requested)
+    {
+        current.TestOwnerId = requested.TestOwnerId;
+        current.Notes = requested.Notes;
+        if (requested.LastHumanUpdatedAt == default)
+        {
+            return false;
+        }
+
+        if (requested.LastHumanUpdatedAt > current.LastHumanUpdatedAt)
+        {
+            current.LastHumanUpdatedAt = requested.LastHumanUpdatedAt;
+        }
+
+        return requested.LastHumanUpdatedAt >= current.LastHumanUpdatedAt;
     }
 
     private static string FormatKey(StoryExtensionEntity story) =>

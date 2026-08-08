@@ -62,9 +62,6 @@ public sealed partial class InitialPersistence : Migration
                 CONSTRAINT [FK_LocalTaskTags_LocalTasks_LocalTaskId] FOREIGN KEY ([LocalTaskId])
                     REFERENCES [LocalTasks] ([Id]) ON DELETE CASCADE
             );
-            CREATE UNIQUE INDEX [IX_LocalTaskTags_LocalTaskId_NormalizedName]
-                ON [LocalTaskTags] ([LocalTaskId], [NormalizedName]);
-
             CREATE TABLE [StoryExtensions] (
                 [CollectionId] uniqueidentifier NOT NULL,
                 [ProjectId] uniqueidentifier NOT NULL,
@@ -87,9 +84,6 @@ public sealed partial class InitialPersistence : Migration
                 CONSTRAINT [FK_StoryExtensionTags_StoryExtensions] FOREIGN KEY ([CollectionId], [ProjectId], [WorkItemId])
                     REFERENCES [StoryExtensions] ([CollectionId], [ProjectId], [WorkItemId]) ON DELETE CASCADE
             );
-            CREATE UNIQUE INDEX [IX_StoryExtensionTags_Story_NormalizedName]
-                ON [StoryExtensionTags] ([CollectionId], [ProjectId], [WorkItemId], [NormalizedName]);
-
             CREATE TABLE [SyncConfigurations] (
                 [Id] uniqueidentifier NOT NULL,
                 [ConfigVersion] uniqueidentifier NOT NULL,

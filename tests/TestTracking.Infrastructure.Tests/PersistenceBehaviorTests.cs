@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TestTracking.Domain;
 using TestTracking.Infrastructure.Persistence;
 
@@ -23,7 +24,8 @@ public sealed class PersistenceBehaviorTests
             Assert.Empty(await store.ListAsync());
             var deleted = Assert.Single(await store.ListRecycleBinAsync());
 
-            await store.RestoreAsync(taskId, deleted.RowVersion, Utc(3));
+            var restoredRowVersion = await store.RestoreAsync(taskId, deleted.RowVersion, Utc(3));
+            Assert.Equal(deleted.RowVersion, restoredRowVersion);
         }
 
         await using (var context = TestContextFactory.Create(database))
@@ -65,7 +67,7 @@ public sealed class PersistenceBehaviorTests
         configuration.Name = "Renamed TFS sync";
         await context.SaveChangesAsync();
 
-        var events = await context.AuditEvents.AsNoTracking().ToListAsync();
+        var events = await context.QueryAuditEvents().ToListAsync();
         Assert.Contains(events, value => value.Operation == "Create" && value.ObjectType == nameof(LocalTaskEntity));
         Assert.Contains(events, value => value.Operation == "Update" && value.BeforeJson!.Contains("Updated title") is false);
         Assert.Contains(events, value => value.Operation == "SoftDelete");
@@ -85,6 +87,92 @@ public sealed class PersistenceBehaviorTests
         Assert.All(events, value => Assert.Equal("ad-user-1", value.ActorImmutableId));
         Assert.All(events, value => Assert.Equal(Utc(1).AddMinutes(2).AddSeconds(3), value.OccurredAt));
         Assert.DoesNotContain(events, value => value.ObjectType == nameof(AuditEventEntity));
+    }
+
+    [Fact]
+    public async Task Cancelled_save_detaches_attempt_audits_so_retry_does_not_duplicate_them()
+    {
+        await using var context = TestContextFactory.Create();
+        context.LocalTasks.Add(CreateTask(Guid.NewGuid()));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => context.SaveChangesAsync(cancellation.Token));
+        Assert.DoesNotContain(
+            context.ChangeTracker.Entries<AuditEventEntity>(),
+            entry => entry.State == EntityState.Added);
+
+        await context.SaveChangesAsync();
+        Assert.Single(await context.QueryAuditEvents().ToListAsync());
+    }
+
+    [Fact]
+    public void Failed_sync_save_detaches_attempt_audits_so_retry_does_not_duplicate_them()
+    {
+        var options = new DbContextOptionsBuilder<TrackingDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(new ThrowOnceSaveChangesInterceptor())
+            .Options;
+        using var context = new TrackingDbContext(
+            options,
+            new StubActorAccessor(),
+            new StubRequestAccessor(),
+            new StubTimeProvider());
+        context.LocalTasks.Add(CreateTask(Guid.NewGuid()));
+
+        Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+        Assert.DoesNotContain(
+            context.ChangeTracker.Entries<AuditEventEntity>(),
+            entry => entry.State == EntityState.Added);
+
+        context.SaveChanges();
+        Assert.Single(context.QueryAuditEvents().ToList());
+    }
+
+    [Fact]
+    public async Task Local_task_update_copies_only_business_fields_and_never_regresses_lifecycle_values()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = CreateTask(Guid.NewGuid());
+        context.LocalTasks.Add(task);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var requested = CreateTask(task.Id, projectId: task.ProjectId);
+        requested.Title = "Business update";
+        requested.IsDeleted = true;
+        requested.DeletedAt = Utc(9);
+        requested.LastHumanUpdatedAt = Utc(0);
+        requested.RowVersion = [99];
+
+        var newRowVersion = await new LocalTaskStore(context).UpdateAsync(requested, [1]);
+
+        var persisted = await context.LocalTasks
+            .IgnoreQueryFilters()
+            .SingleAsync(value => value.Id == task.Id);
+        Assert.Equal("Business update", persisted.Title);
+        Assert.False(persisted.IsDeleted);
+        Assert.Null(persisted.DeletedAt);
+        Assert.Equal(Utc(1), persisted.LastHumanUpdatedAt);
+        Assert.Equal([1], newRowVersion);
+    }
+
+    [Fact]
+    public async Task Direct_tag_changes_require_a_tracked_owner_and_audit_parent_touch()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = CreateTask(Guid.NewGuid());
+        context.LocalTasks.Add(task);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var tracked = await context.LocalTasks.Include(value => value.Tags).SingleAsync();
+        tracked.Tags.Add(LocalTaskTagEntity.Create(task.Id, "Tracked"));
+        await context.SaveChangesAsync();
+
+        Assert.Contains(
+            await context.QueryAuditEvents().ToListAsync(),
+            value => value.ObjectType == nameof(LocalTaskEntity) && value.Operation == "Update");
     }
 
     [Fact]
@@ -127,7 +215,7 @@ public sealed class PersistenceBehaviorTests
         Assert.True(deleted.IsDeleted);
         Assert.Equal(Utc(1).AddMinutes(2).AddSeconds(3), deleted.DeletedAt);
         Assert.Single(deleted.Tags);
-        Assert.Contains(await context.AuditEvents.ToListAsync(), value => value.Operation == "SoftDelete");
+        Assert.Contains(await context.QueryAuditEvents().ToListAsync(), value => value.Operation == "SoftDelete");
     }
 
     [Fact]
@@ -212,4 +300,22 @@ public sealed class PersistenceBehaviorTests
     };
 
     private static DateTimeOffset Utc(int hour) => new(2026, 8, 6, hour, 0, 0, TimeSpan.Zero);
+
+    private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor
+    {
+        private bool _throw = true;
+
+        public override InterceptionResult<int> SavingChanges(
+            DbContextEventData eventData,
+            InterceptionResult<int> result)
+        {
+            if (_throw)
+            {
+                _throw = false;
+                throw new InvalidOperationException("Simulated persistence failure.");
+            }
+
+            return result;
+        }
+    }
 }
