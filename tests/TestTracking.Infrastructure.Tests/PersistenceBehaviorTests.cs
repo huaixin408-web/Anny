@@ -90,6 +90,66 @@ public sealed class PersistenceBehaviorTests
     }
 
     [Fact]
+    public void Direct_audit_add_is_rejected_before_save_processing()
+    {
+        using var context = TestContextFactory.Create();
+        context.Add(CreateAudit());
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+
+        Assert.Contains("append-only", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Direct_audit_modify_is_rejected_before_save_processing()
+    {
+        using var context = TestContextFactory.Create();
+        var audit = CreateAudit();
+        context.Entry(audit).State = EntityState.Modified;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+
+        Assert.Contains("append-only", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Direct_audit_delete_is_rejected_before_save_processing()
+    {
+        using var context = TestContextFactory.Create();
+        var audit = CreateAudit();
+        context.Entry(audit).State = EntityState.Deleted;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+
+        Assert.Contains("append-only", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Audit_construction_failure_does_not_leave_partial_added_events_tracked()
+    {
+        var options = new DbContextOptionsBuilder<TrackingDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        using var context = new TrackingDbContext(
+            options,
+            new ThrowingActorAccessor(),
+            new StubRequestAccessor(),
+            new StubTimeProvider());
+        context.Projects.Add(new ProjectEntity { ProjectId = Guid.NewGuid(), Name = "Project" });
+        context.TrackedUsers.Add(new TrackedUserEntity
+        {
+            ImmutableId = "audit-test-user",
+            DisplayName = "Audit Test",
+            Email = "audit-test@example.test",
+        });
+
+        Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+        Assert.DoesNotContain(
+            context.ChangeTracker.Entries<AuditEventEntity>(),
+            entry => entry.State == EntityState.Added);
+    }
+
+    [Fact]
     public async Task Cancelled_save_detaches_attempt_audits_so_retry_does_not_duplicate_them()
     {
         await using var context = TestContextFactory.Create();
@@ -235,6 +295,22 @@ public sealed class PersistenceBehaviorTests
     }
 
     [Fact]
+    public async Task Local_task_no_op_update_still_checks_parent_row_version()
+    {
+        await using var context = TestContextFactory.Create();
+        var task = CreateTask(Guid.NewGuid());
+        context.LocalTasks.Add(task);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var unchanged = CreateTask(task.Id, projectId: task.ProjectId);
+        unchanged.LastHumanUpdatedAt = default;
+
+        await Assert.ThrowsAsync<PersistenceConcurrencyException>(() =>
+            new LocalTaskStore(context).UpdateAsync(unchanged, [9]));
+    }
+
+    [Fact]
     public async Task Story_extension_scalar_update_translates_stale_row_version()
     {
         await using var context = TestContextFactory.Create();
@@ -270,6 +346,22 @@ public sealed class PersistenceBehaviorTests
             new StoryExtensionStore(context).UpdateAsync(detached, [9]));
     }
 
+    [Fact]
+    public async Task Story_extension_no_op_update_still_checks_parent_row_version()
+    {
+        await using var context = TestContextFactory.Create();
+        var story = CreateStory();
+        context.StoryExtensions.Add(story);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var unchanged = CreateStory(story.CollectionId, story.ProjectId, story.WorkItemId);
+        unchanged.LastHumanUpdatedAt = default;
+
+        await Assert.ThrowsAsync<PersistenceConcurrencyException>(() =>
+            new StoryExtensionStore(context).UpdateAsync(unchanged, [9]));
+    }
+
     private static LocalTaskEntity CreateTask(
         Guid id,
         bool isDeleted = false,
@@ -301,6 +393,17 @@ public sealed class PersistenceBehaviorTests
 
     private static DateTimeOffset Utc(int hour) => new(2026, 8, 6, hour, 0, 0, TimeSpan.Zero);
 
+    private static AuditEventEntity CreateAudit() => new()
+    {
+        ObjectType = nameof(ProjectEntity),
+        ObjectId = Guid.NewGuid().ToString(),
+        Operation = "Create",
+        ActorImmutableId = "audit-test-user",
+        ActorDisplayName = "Audit Test",
+        OccurredAt = Utc(1),
+        RequestId = "audit-test-request",
+    };
+
     private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor
     {
         private bool _throw = true;
@@ -316,6 +419,24 @@ public sealed class PersistenceBehaviorTests
             }
 
             return result;
+        }
+    }
+
+    private sealed class ThrowingActorAccessor : ICurrentActorAccessor
+    {
+        private int _reads;
+
+        public CurrentActor Current
+        {
+            get
+            {
+                if (++_reads >= 3)
+                {
+                    throw new InvalidOperationException("Simulated audit construction failure.");
+                }
+
+                return new CurrentActor("audit-test-user", "Audit Test");
+            }
         }
     }
 }

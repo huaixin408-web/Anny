@@ -56,9 +56,8 @@ public sealed class LocalTaskStore
             ?? throw new KeyNotFoundException($"Local task '{task.Id}' was not found.");
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
-        var hasLastHumanUpdatedAtInput = ApplyBusinessValues(current, task);
-        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified =
-            hasLastHumanUpdatedAtInput;
+        ApplyBusinessValues(current, task);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
         var normalizedTags = requestedTags
             .Select(tag => LocalTaskTagEntity.Create(task.Id, tag))
             .ToDictionary(tag => tag.NormalizedName, StringComparer.Ordinal);
@@ -140,7 +139,7 @@ public sealed class LocalTaskStore
         }
     }
 
-    private static bool ApplyBusinessValues(LocalTaskEntity current, LocalTaskEntity requested)
+    private static void ApplyBusinessValues(LocalTaskEntity current, LocalTaskEntity requested)
     {
         current.Title = requested.Title;
         current.TestOwnerId = requested.TestOwnerId;
@@ -159,15 +158,13 @@ public sealed class LocalTaskStore
         current.CancelledAt = requested.CancelledAt;
         if (requested.LastHumanUpdatedAt == default)
         {
-            return false;
+            return;
         }
 
         if (requested.LastHumanUpdatedAt > current.LastHumanUpdatedAt)
         {
             current.LastHumanUpdatedAt = requested.LastHumanUpdatedAt;
         }
-
-        return requested.LastHumanUpdatedAt >= current.LastHumanUpdatedAt;
     }
 
     private static void ValidateRowVersion(byte[] rowVersion)
@@ -226,9 +223,8 @@ public sealed class StoryExtensionStore
             ?? throw new KeyNotFoundException($"Story extension '{FormatKey(story)}' was not found.");
 
         _context.Entry(current).Property(value => value.RowVersion).OriginalValue = expectedRowVersion;
-        var hasLastHumanUpdatedAtInput = ApplyBusinessValues(current, story);
-        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified =
-            hasLastHumanUpdatedAtInput;
+        ApplyBusinessValues(current, story);
+        _context.Entry(current).Property(value => value.LastHumanUpdatedAt).IsModified = true;
         var normalizedTags = requestedTags
             .Select(tag => StoryExtensionTagEntity.Create(
                 story.CollectionId,
@@ -281,21 +277,19 @@ public sealed class StoryExtensionStore
         }
     }
 
-    private static bool ApplyBusinessValues(StoryExtensionEntity current, StoryExtensionEntity requested)
+    private static void ApplyBusinessValues(StoryExtensionEntity current, StoryExtensionEntity requested)
     {
         current.TestOwnerId = requested.TestOwnerId;
         current.Notes = requested.Notes;
         if (requested.LastHumanUpdatedAt == default)
         {
-            return false;
+            return;
         }
 
         if (requested.LastHumanUpdatedAt > current.LastHumanUpdatedAt)
         {
             current.LastHumanUpdatedAt = requested.LastHumanUpdatedAt;
         }
-
-        return requested.LastHumanUpdatedAt >= current.LastHumanUpdatedAt;
     }
 
     private static string FormatKey(StoryExtensionEntity story) =>

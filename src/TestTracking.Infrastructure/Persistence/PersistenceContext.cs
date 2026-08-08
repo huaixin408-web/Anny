@@ -69,6 +69,7 @@ public sealed class TrackingDbContext : DbContext
         var auditEvents = new List<AuditEventEntity>();
         try
         {
+            EnsureAuditEventsAreAppendOnly();
             ConvertLocalTaskDeletesToSoftDeletes();
             TouchOwnersForDirectTagChanges();
             auditEvents.AddRange(AddAuditEvents());
@@ -95,6 +96,7 @@ public sealed class TrackingDbContext : DbContext
         var auditEvents = new List<AuditEventEntity>();
         try
         {
+            EnsureAuditEventsAreAppendOnly();
             ConvertLocalTaskDeletesToSoftDeletes();
             TouchOwnersForDirectTagChanges();
             auditEvents.AddRange(AddAuditEvents());
@@ -296,15 +298,22 @@ public sealed class TrackingDbContext : DbContext
             .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             .ToArray();
 
-        var auditEvents = new List<AuditEventEntity>(candidates.Length);
-        foreach (var entry in candidates)
-        {
-            var auditEvent = CreateAuditEvent(entry);
-            AuditEvents.Add(auditEvent);
-            auditEvents.Add(auditEvent);
-        }
-
+        var auditEvents = candidates
+            .Select(CreateAuditEvent)
+            .ToArray();
+        AuditEvents.AddRange(auditEvents);
         return auditEvents;
+    }
+
+    private void EnsureAuditEventsAreAppendOnly()
+    {
+        ChangeTracker.DetectChanges();
+        if (ChangeTracker.Entries<AuditEventEntity>()
+            .Any(entry => entry.State != EntityState.Unchanged))
+        {
+            throw new InvalidOperationException(
+                "Audit events are append-only and may not be added, modified, or deleted directly.");
+        }
     }
 
     private void DetachAuditEvents(IEnumerable<AuditEventEntity> auditEvents)
