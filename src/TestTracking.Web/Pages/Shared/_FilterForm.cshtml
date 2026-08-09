@@ -1,5 +1,6 @@
 @model TestTracking.Web.Pages.DashboardPageModel
 <form method="get" class="filter-bar" aria-label="任务筛选">
+    <strong class="filter-title">筛选范围</strong>
     <label>开始日期<input asp-for="DateFrom" type="date" /></label>
     <label>结束日期<input asp-for="DateTo" type="date" /></label>
     <label>项目<select asp-for="ProjectId"><option value="">全部项目</option>@foreach (var item in Model.Projects) { <option value="@item.Key">@item.Label</option> }</select></label>
@@ -7,5 +8,5 @@
     <label>状态<select asp-for="Status"><option value="">全部状态</option>@foreach (var value in Enum.GetValues<WorkStatus>()) { <option value="@value">@Model.StatusText(value)</option> }</select></label>
     <label>来源<select asp-for="Source"><option value="">全部来源</option><option value="Tfs">TFS</option><option value="Local">补充任务</option></select></label>
     <label>标签<input asp-for="Tag" maxlength="50" placeholder="精确标签" /></label>
-    <div class="filter-actions"><button class="button primary" type="submit">应用筛选</button><a class="button secondary" href="@Context.Request.Path">清除</a></div>
+    <div class="filter-actions"><button class="button primary" type="submit">应用筛选</button><a class="button subtle" href="@Context.Request.Path">重置筛选</a></div>
 </form>

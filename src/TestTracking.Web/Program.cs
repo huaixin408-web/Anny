@@ -132,6 +132,7 @@ else
 
 var app = builder.Build();
 app.UseMiddleware<ExceptionProblemDetailsMiddleware>();
+app.UseStaticFiles();
 app.UseStatusCodePages(async statusCodeContext =>
 {
     var response = statusCodeContext.HttpContext.Response;

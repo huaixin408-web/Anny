@@ -1,5 +1,8 @@
 @inject Microsoft.AspNetCore.Authorization.IAuthorizationService AuthorizationService
-@{ var canAdmin = (await AuthorizationService.AuthorizeAsync(User, null, TestTracking.Web.AuthorizationPolicies.Admin)).Succeeded; }
+@{
+    var canAdmin = (await AuthorizationService.AuthorizeAsync(User, null, TestTracking.Web.AuthorizationPolicies.Admin)).Succeeded;
+    var currentPage = ViewContext.RouteData.Values["page"]?.ToString();
+}
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -14,13 +17,13 @@
     <a class="skip-link" href="#main">跳到主要内容</a>
     <header class="app-header">
         <a class="brand" asp-page="/Index" aria-label="TestTrack 首页">
-            <span class="brand-mark">T</span><span>TestTrack</span>
+            <span>TestTrack</span><small>测试团队任务中心</small>
         </a>
         <nav aria-label="主导航">
-            <a asp-page="/Index">团队总览</a>
-            <a asp-page="/Meeting">周会模式</a>
-            <a asp-page="/Tasks">全部任务</a>
-            @if (canAdmin) { <a asp-page="/Admin/Index">管理</a> }
+            <a class="@(currentPage == "/Index" ? "active" : null)" asp-page="/Index">团队总览</a>
+            <a class="@(currentPage == "/Meeting" ? "active" : null)" asp-page="/Meeting">周会模式</a>
+            <a class="@(currentPage == "/Tasks" ? "active" : null)" asp-page="/Tasks">任务列表</a>
+            @if (canAdmin) { <a class="@(currentPage?.StartsWith("/Admin", StringComparison.Ordinal) == true ? "active" : null)" asp-page="/Admin/Index">管理</a> }
         </nav>
         <div class="identity" title="当前登录用户">@User.Identity?.Name</div>
     </header>

@@ -256,6 +256,21 @@ public sealed class ApiContractTests
     }
 
     [Fact]
+    public async Task Dashboard_stylesheet_is_served_from_wwwroot()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/css/site.css");
+        var css = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/css", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains(".app-header", css);
+        Assert.Contains(".dashboard-bottom", css);
+    }
+
+    [Fact]
     public async Task Razor_meeting_and_tasks_render_the_review_workflow()
     {
         using var factory = new ApiFactory();
