@@ -37,6 +37,12 @@
 
 部署前执行迁移或由获授权的发布流水线执行迁移。应用运行账号不应拥有任意数据库管理权限。审计表不设置自动清理；备份、恢复、保留周期按公司 SQL Server 运维策略执行。
 
+迁移应在发布流水线或临时获授权的运维身份下执行：
+
+`dotnet ef database update --project src/TestTracking.Infrastructure --startup-project src/TestTracking.Web --configuration Release`
+
+应用运行身份不需要迁移或建表权限。升级前备份数据库；回滚应用版本前先确认新迁移是否向后兼容，禁止直接删除生产表或审计数据。
+
 如需运行真实 SQL 验证，设置只用于测试的空数据库连接串：
 
 `TESTTRACKING_SQLSERVER_CONNECTION=<dedicated-empty-database>`
@@ -59,3 +65,11 @@
 - 权限、CSRF、并发冲突、失败保留旧快照、软删除与管理员恢复均通过。
 - 完整开完一次未打开 Excel 的周会。
 - 试点成员确认没有阻断问题，再归档旧 Excel 为只读。
+
+## 7. 发布后检查
+
+- 请求 `/`、`/Tasks`、`/Meeting`、`/Admin` 和 `/css/site.css`，确认页面与静态资源正常。
+- 检查应用启动日志、Windows Event Log 和 IIS 日志，不得出现连接串、PAT 或原始 TFS 错误正文。
+- 手动运行一次同步，核对上次尝试、上次成功、配置版本和脱敏错误。
+- 模拟 TFS 暂时不可用，确认旧快照仍可访问；恢复后再手动重试。
+- 数据库恢复演练遵循公司 SQL Server 运维策略，本应用不提供自动清理审计或硬删除入口。
