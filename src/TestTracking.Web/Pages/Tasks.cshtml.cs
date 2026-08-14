@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using TestTracking.Application.Commands;
 using TestTracking.Application.Queries;
 using TestTracking.Domain;
+using TestTracking.Web.Sync;
 
 namespace TestTracking.Web.Pages;
 
@@ -10,13 +11,17 @@ public sealed class TasksModel : DashboardPageModel
 {
     private readonly IUnifiedTaskQuery _query;
     private readonly LocalTaskCommandService _commands;
-    public TasksModel(IUnifiedTaskQuery query, LocalTaskCommandService commands) : base(query) { _query = query; _commands = commands; }
-    public TaskPage Tasks { get; private set; } = new([], 0, 1, 100);
+    private readonly KanbanStore _kanbanStore;
+    private readonly TaskFieldStore _fieldStore;
+    public TasksModel(IUnifiedTaskQuery query, LocalTaskCommandService commands, KanbanStore kanbanStore, TaskFieldStore fieldStore) : base(query) { _query = query; _commands = commands; _kanbanStore = kanbanStore; _fieldStore = fieldStore; }
+    public TaskPage Tasks { get; private set; } = new([], 0, 1, 20);
     [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
     [BindProperty] public TaskForm Create { get; set; } = new();
     [BindProperty] public TaskForm Edit { get; set; } = new();
     [TempData] public string? Flash { get; set; }
     public string? FormError { get; private set; }
+    public KanbanStore Kanban => _kanbanStore;
+    public TaskFieldStore Fields => _fieldStore;
 
     public async Task OnGetAsync(CancellationToken token) => await LoadPageAsync(token);
 
@@ -61,10 +66,35 @@ public sealed class TasksModel : DashboardPageModel
         return RedirectToPage();
     }
 
+    public IActionResult OnPostKanban(string taskId, string kanbanValue)
+    {
+        _kanbanStore.Set(taskId, kanbanValue);
+        return RedirectToPage();
+    }
+
+    public IActionResult OnPostRequirement(string taskId, string value)
+    {
+        _fieldStore.SetRequirement(taskId, value);
+        return RedirectToPage();
+    }
+
+    public IActionResult OnPostDeveloper(string taskId, string value)
+    {
+        _fieldStore.SetDeveloper(taskId, value);
+        return RedirectToPage();
+    }
+
+    public IActionResult OnPostNotes(string taskId, string value)
+    {
+        _fieldStore.SetNotes(taskId, value);
+        return RedirectToPage();
+    }
+
     private async Task LoadPageAsync(CancellationToken token)
     {
         await LoadAsync(token);
-        Tasks = await _query.ListAsync(Filter(), Math.Max(1, PageNumber), 100, cancellationToken: token);
+        Tasks = await _query.ListAsync(Filter(), Math.Max(1, PageNumber), 20, cancellationToken: token);
+        ViewData["Projects"] = Projects;
     }
 
     private static IReadOnlyCollection<string>? ParseTags(string? value) => string.IsNullOrWhiteSpace(value)
@@ -73,7 +103,7 @@ public sealed class TasksModel : DashboardPageModel
     private bool ValidateForm(TaskForm form, bool requireVersion)
     {
         if (string.IsNullOrWhiteSpace(form.Title)) ModelState.AddModelError("Title", "标题为必填项。");
-        if (string.IsNullOrWhiteSpace(form.OwnerId)) ModelState.AddModelError("OwnerId", "测试负责人为必填项。");
+        if (form.ProjectId is null) ModelState.AddModelError("ProjectId", "项目为必填项。");
         if (requireVersion && string.IsNullOrWhiteSpace(form.RowVersion)) ModelState.AddModelError("RowVersion", "页面数据已失效，请刷新后重试。");
         if (form.Percent is < 0 or > 100) ModelState.AddModelError("Percent", "完成百分比必须为 0 到 100。");
         return ModelState.IsValid;

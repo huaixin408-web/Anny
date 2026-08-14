@@ -75,10 +75,20 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
         ReadOnlyRequestPolicy? policy = null,
         TfsWiqlBuilder? wiqlBuilder = null,
         int listPageSize = 200,
-        int maxPageCount = 1000)
+        int maxPageCount = 1000,
+        NetworkCredential? credential = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseDefaultCredentials = true };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        if (credential is not null)
+        {
+            handler.Credentials = credential;
+            handler.UseDefaultCredentials = false;
+        }
+        else
+        {
+            handler.UseDefaultCredentials = true;
+        }
         return new TfsReadClient(
             new HttpClient(handler, disposeHandler: true),
             options,
@@ -588,7 +598,6 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
         var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["ids"] = ids.Select(value => value.Id).Distinct().ToArray(),
-            ["fields"] = new[] { "System.Id", "System.Title", "System.State", "System.ChangedDate", "System.AreaPath", "System.IterationPath", "System.TeamProject" },
             ["$expand"] = "Relations",
         };
         using var response = await SendPostJsonAsync(uri, payload, cancellationToken).ConfigureAwait(false);
@@ -745,7 +754,7 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
         {
             using var response = await SendPostJsonAsync(
                 Relative($"_apis/wit/wiql?api-version={_options.ApiVersion}", scope.ProjectId),
-                new { query = "SELECT TOP 1 [System.Id] FROM WorkItems WHERE [System.Id] > 0" },
+                new { query = "SELECT [System.Id] FROM WorkItems WHERE [System.Id] > 0" },
                 cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -847,7 +856,7 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
     private string StripIterationProjectRoot(string path)
     {
         var segments = path.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length > 1 && segments[0].Equals(_options.Project, StringComparison.OrdinalIgnoreCase))
+        if (segments.Length >= 1 && segments[0].Equals(_options.Project, StringComparison.OrdinalIgnoreCase))
         {
             return string.Join('\\', segments.Skip(1));
         }
@@ -1142,7 +1151,14 @@ public sealed class TfsReadClient : ITfsReadClient, IDisposable
 
     private static bool IsSupportedServerVersion(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Contains("2018", StringComparison.OrdinalIgnoreCase) || value.Contains("2019", StringComparison.OrdinalIgnoreCase))
+        // If no version string is returned but the connection data API responded
+        // successfully, assume Azure DevOps Server 2020+ (API version 6.x).
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return true;
+        }
+
+        if (value.Contains("2018", StringComparison.OrdinalIgnoreCase) || value.Contains("2019", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

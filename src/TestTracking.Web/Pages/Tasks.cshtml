@@ -9,16 +9,26 @@
 <section class="panel task-table-panel">
     <div class="section-heading"><div><h2>任务清单</h2><p>共 @Model.Tasks.TotalCount 项，当前展示 @Model.Tasks.Items.Count 项</p></div></div>
     @if (Model.Tasks.Items.Count == 0) { <div class="empty"><strong>没有匹配任务</strong><span>清除筛选条件，或新建一条补充任务。</span></div> }
-    else { <div class="data-table task-table"><div class="data-head"><span>任务</span><span>状态 / 进度</span><span>负责人</span><span>计划</span><span>标签</span><span>操作</span></div>
-    @foreach (var task in Model.Tasks.Items) { <div class="data-row">
-        <div><strong>@task.Title</strong><small>@DashboardPageModel.SourceText(task.Source) · @(task.ProjectName ?? "未分配项目")</small></div>
-        <div><span class="status status-@task.Status?.ToString().ToLowerInvariant()">@Model.StatusText(task.Status)</span><small>@(task.Percent?.ToString() ?? "-")%</small></div>
+    else { <div class="data-table task-table"><div class="data-head"><span>任务</span><span>卡片状态</span><span>Kanban</span><span>需求</span><span>开发</span><span>负责人</span><span>标签</span><span>备注</span></div>
+    @foreach (var task in Model.Tasks.Items.OrderBy(t => DashboardPageModel.CardStateOrder(t.TfsState))) { var kanbanVal = Model.Kanban.Get(task.StableId) ?? ""; var reqVal = Model.Fields.GetRequirement(task.StableId) ?? ""; var devVal = Model.Fields.GetDeveloper(task.StableId) ?? ""; <div class="data-row">
+        <div><strong>@if (task.Source == TaskSource.Tfs) { var wiId = task.StableId.Split(':').Last(); <a href="http://10.152.140.48/DIB/Nezha/_workitems/edit/@wiId" target="_blank">@wiId</a><span> </span> }@task.Title</strong><small>@DashboardPageModel.SourceText(task.Source) · @(task.ProjectName ?? "未分配项目")</small></div>
+        <span class="@(task.TfsState == "已测试" ? "tfs-state-tested" : "")">@(task.TfsState ?? Model.StatusText(task.Status))</span>
+        <form method="post" asp-page-handler="Kanban" style="margin:0"><input type="hidden" name="taskId" value="@task.StableId" /><select name="kanbanValue" onchange="this.form.submit()" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px;font-size:12px"><option value="">--</option>@foreach (var k in new[]{"Backlog","分析中","实现中","验证中","下板"}) { <option value="@k" selected="@(kanbanVal == k ? "selected" : null)">@k</option> }</select></form>
+        <form method="post" asp-page-handler="Requirement" style="margin:0"><input type="hidden" name="taskId" value="@task.StableId" /><select name="value" onchange="this.form.submit()" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px;font-size:12px"><option value="">--</option>@foreach (var n in TaskFieldStore.RequirementOptions) { <option value="@n" selected="@(reqVal == n ? "selected" : null)">@n</option> }</select></form>
+        <form method="post" asp-page-handler="Developer" style="margin:0"><input type="hidden" name="taskId" value="@task.StableId" /><select name="value" onchange="this.form.submit()" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px;font-size:12px"><option value="">--</option>@foreach (var n in TaskFieldStore.DeveloperOptions) { <option value="@n" selected="@(devVal == n ? "selected" : null)">@n</option> }</select></form>
         <span>@(task.TestOwnerName ?? task.TestOwnerId ?? "未分配")</span>
-        <span>@DashboardPageModel.DateText(task.PlannedStart)<br />@DashboardPageModel.DateText(task.PlannedEnd)</span>
         <span class="tag-cell">@foreach (var tag in task.Tags.Take(3)) { <i>@tag</i> }</span>
-        <div class="row-actions">@if (task.Source == TaskSource.Local) { <button type="button" class="text-button" data-edit-task data-id="@task.StableId" data-title="@task.Title" data-owner="@task.TestOwnerId" data-project="@task.ProjectId" data-status="@task.Status" data-percent="@task.Percent" data-priority="@task.Priority" data-start="@task.PlannedStart?.ToString("yyyy-MM-dd")" data-end="@task.PlannedEnd?.ToString("yyyy-MM-dd")" data-tags="@string.Join(", ", task.Tags)" data-notes="@task.Notes" data-block="@task.BlockReason" data-version="@task.RowVersion">编辑</button><form method="post" asp-page-handler="Delete" class="inline-form"><input type="hidden" name="id" value="@task.StableId" /><input type="hidden" name="rowVersion" value="@task.RowVersion" /><button class="text-button danger" type="submit" data-confirm="确认将此任务移入回收站？">删除</button></form> } else { <span class="muted">网站扩展可编辑</span> }</div>
+        <form method="post" asp-page-handler="Notes" style="margin:0"><input type="hidden" name="taskId" value="@task.StableId" /><textarea name="value" onblur="this.form.submit()" placeholder="--" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px;font-size:11px;width:120px;min-height:24px;resize:vertical;overflow-wrap:break-word;word-break:break-all;line-height:1.3">@(Model.Fields.GetNotes(task.StableId) ?? "")</textarea></form>
     </div> }
     </div> }
+    @if (Model.Tasks.TotalCount > 20) {
+    <nav style="display:flex;justify-content:center;gap:8px;padding:16px 0">
+        @{ var totalPages = (int)Math.Ceiling(Model.Tasks.TotalCount / 20.0); }
+        @for (var p = 1; p <= totalPages; p++) {
+            if (p == Model.PageNumber) { <span style="padding:4px 10px;background:var(--accent);color:#fff;border-radius:4px">@p</span> }
+            else { <a asp-page="/Tasks" asp-route-PageNumber="@p" style="padding:4px 10px;border:1px solid var(--line);border-radius:4px">@p</a> }
+        }
+    </nav> }
 </section>
 
 <dialog id="create-task" class="task-dialog"><form method="post" asp-page-handler="Create"><header><h2>新建补充任务</h2><button type="button" class="icon-button" data-dialog-close aria-label="关闭">×</button></header><partial name="_TaskForm" model='new TaskFormView("Create", Model.Create, false)' /><footer><button type="button" class="button secondary" data-dialog-close>取消</button><button type="submit" class="button primary" data-busy-text="正在创建">创建任务</button></footer></form></dialog>

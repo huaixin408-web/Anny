@@ -2,10 +2,10 @@
 @{ var p = Model.Prefix; var v = Model.Value; }
 <div class="form-grid">
     @if (Model.IsEdit) { <input type="hidden" name="@(p + ".Id")" value="@v.Id" data-field="id" /><input type="hidden" name="@(p + ".RowVersion")" value="@v.RowVersion" data-field="version" /> }
-    <label class="wide">标题<input name="@(p + ".Title")" value="@v.Title" maxlength="200" required data-field="title" /><span>最多 200 字</span></label>
-    <label>测试负责人<input name="@(p + ".OwnerId")" value="@v.OwnerId" maxlength="200" required data-field="owner" /></label>
-    <label>项目 ID<input name="@(p + ".ProjectId")" value="@v.ProjectId" inputmode="text" data-field="project" /><span>独立任务可留空</span></label>
-    <label>状态<select name="@(p + ".Status")" data-field="status">@foreach (var status in Enum.GetValues<WorkStatus>()) { <option value="@status" selected="@(status == v.Status ? "selected" : null)">@StatusText(status)</option> }</select></label>
+    <label class="wide">标题<span style="color:red">*</span><input name="@(p + ".Title")" value="@v.Title" maxlength="200" required data-field="title" /><span>最多 200 字</span></label>
+    <label>测试负责人<input name="@(p + ".OwnerId")" value="@v.OwnerId" maxlength="200" data-field="owner" /></label>
+    <label>项目<span style="color:red">*</span><select name="@(p + ".ProjectId")" required data-field="project"><option value="">请选择项目</option>@{ var projects = ViewData["Projects"] as IReadOnlyList<DistributionItem> ?? Array.Empty<DistributionItem>(); }@foreach (var item in projects) { <option value="@item.Key" selected="@(item.Key == v.ProjectId?.ToString("D") ? "selected" : null)">@item.Label</option> }</select></label>
+    <label>状态<span style="color:red">*</span><select name="@(p + ".Status")" data-field="status">@foreach (var status in Enum.GetValues<WorkStatus>()) { <option value="@status" selected="@(status == v.Status ? "selected" : null)">@StatusText(status)</option> }</select></label>
     <label>完成百分比<input name="@(p + ".Percent")" value="@v.Percent" type="number" min="0" max="100" data-field="percent" /></label>
     <label>优先级<input name="@(p + ".Priority")" value="@v.Priority" type="number" data-field="priority" /></label>
     <label>计划开始<input name="@(p + ".PlannedStart")" value="@v.PlannedStart?.ToString("yyyy-MM-dd")" type="date" data-field="start" /></label>

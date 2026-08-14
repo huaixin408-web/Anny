@@ -141,6 +141,15 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
             return false;
         }
 
+        if (!string.IsNullOrWhiteSpace(filter.TfsState))
+        {
+            var states = filter.TfsState.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (states.Length > 0 && !states.Any(s => string.Equals(row.TfsState, s, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(filter.Tag) &&
             !row.Tags.Any(tag => string.Equals(tag, filter.Tag.Trim(), StringComparison.OrdinalIgnoreCase)))
         {
@@ -188,6 +197,7 @@ public sealed class UnifiedTaskQueryService : IUnifiedTaskQuery
             Tags = row.Tags.ToArray(),
             Notes = row.Notes,
             BlockReason = row.BlockReason,
+            TfsState = row.TfsState,
             IsHistorical = row.IsHistorical,
             TfsTestSummary = row.TfsTestSummary,
             RowVersion = Convert.ToBase64String(row.RowVersion ?? []),

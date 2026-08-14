@@ -15,6 +15,7 @@ public abstract class DashboardPageModel : PageModel
     [BindProperty(SupportsGet = true)] public Guid? ProjectId { get; set; }
     [BindProperty(SupportsGet = true)] public string? OwnerId { get; set; }
     [BindProperty(SupportsGet = true)] public WorkStatus? Status { get; set; }
+    [BindProperty(SupportsGet = true)] public string? TfsStateFilter { get; set; }
     [BindProperty(SupportsGet = true)] public TaskSource? Source { get; set; }
     [BindProperty(SupportsGet = true)] public string? Tag { get; set; }
     public DashboardResult Dashboard { get; private set; } = null!;
@@ -41,6 +42,7 @@ public abstract class DashboardPageModel : PageModel
     {
         DateFrom = DateFrom, DateTo = DateTo, ProjectId = ProjectId, OwnerId = OwnerId,
         Status = Status, Source = Source, Tag = Tag,
+        TfsState = TfsStateFilter,
     };
 
     public string StatusText(WorkStatus? status) => status switch
@@ -52,4 +54,24 @@ public abstract class DashboardPageModel : PageModel
 
     public static string SourceText(TaskSource source) => source == TaskSource.Tfs ? "TFS" : "补充任务";
     public static string DateText(DateOnly? date) => date?.ToString("yyyy-MM-dd") ?? "未排期";
+
+    public static readonly string[] CardStates = ["已建议", "活动", "已分析", "已设计", "已开发", "已测试", "已关闭", "已取消"];
+
+    public static string KanbanText(string? tfsState) => tfsState switch
+    {
+        "已建议" => "Backlog",
+        "活动" or "已分析" => "分析中",
+        "已设计" or "已开发" => "实现中",
+        "已测试" => "验证中",
+        "已关闭" or "已取消" => "下板",
+        _ => "Backlog",
+    };
+
+    public static int CardStateOrder(string? tfsState) => tfsState switch
+    {
+        "已测试" => 90,
+        "已关闭" => 91,
+        "已取消" => 92,
+        _ => 0,
+    };
 }

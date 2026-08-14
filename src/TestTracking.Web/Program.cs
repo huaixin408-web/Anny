@@ -13,6 +13,7 @@ using TestTracking.Infrastructure.Queries;
 using TestTracking.Web;
 using TestTracking.Web.Authentication;
 using TestTracking.Web.Middleware;
+using System.Net;
 using TestTracking.Web.Sync;
 using TestTracking.Tfs;
 
@@ -68,8 +69,7 @@ builder.Services.AddRazorPages(options =>
 
 if (useInMemoryDemo)
 {
-    builder.Services.AddSingleton(_ => new InMemoryUnifiedTaskReadStore(
-        builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("UseDemoData") ? DemoData.Create() : []));
+    builder.Services.AddSingleton(_ => new InMemoryUnifiedTaskReadStore([]));
     builder.Services.AddSingleton<IUnifiedTaskReadStore>(services => services.GetRequiredService<InMemoryUnifiedTaskReadStore>());
     builder.Services.AddSingleton<InMemoryLocalTaskAggregateStore>();
     builder.Services.AddSingleton<ILocalTaskAggregateStore>(services => services.GetRequiredService<InMemoryLocalTaskAggregateStore>());
@@ -109,25 +109,51 @@ if (!syncOptions.Enabled)
 }
 else
 {
-    if (useInMemoryDemo || string.IsNullOrWhiteSpace(syncOptions.BaseUrl) || string.IsNullOrWhiteSpace(syncOptions.Collection) ||
+    if (string.IsNullOrWhiteSpace(syncOptions.BaseUrl) || string.IsNullOrWhiteSpace(syncOptions.Collection) ||
         string.IsNullOrWhiteSpace(syncOptions.Project) || syncOptions.CollectionId == Guid.Empty || syncOptions.ProjectId == Guid.Empty ||
-        syncOptions.ConfigVersion == Guid.Empty || syncOptions.Scopes.Count == 0 || syncOptions.TestPlanIds.Count == 0 || syncOptions.StateMappings.Count == 0)
+        syncOptions.ConfigVersion == Guid.Empty || syncOptions.Scopes.Count == 0 || syncOptions.StateMappings.Count == 0)
     {
-        throw new InvalidOperationException("Enabled TfsSync requires production SQL mode, connection values, IDs, at least one scope and at least one Test Plan.");
+        throw new InvalidOperationException("Enabled TfsSync requires connection values, IDs, at least one scope, and state mappings.");
     }
 
     var connection = new TfsConnectionOptions(syncOptions.BaseUrl, syncOptions.Collection, syncOptions.Project, secretReference: null);
     var scopes = syncOptions.Scopes.Select(scope => new TfsScope(syncOptions.CollectionId, syncOptions.ProjectId, scope.Area, scope.Iteration)).ToArray();
     var plans = syncOptions.TestPlanIds.Distinct().Select(plan => new TfsTestPlanSelection(plan, syncOptions.CollectionId, syncOptions.ProjectId)).ToArray();
     var configuration = new TfsSyncConfiguration(syncOptions.ConfigVersion, scopes, plans, syncOptions.StateMappings);
+
+    NetworkCredential? credential = null;
+    if (!string.IsNullOrWhiteSpace(syncOptions.Username) && !string.IsNullOrWhiteSpace(syncOptions.Password))
+    {
+        credential = string.IsNullOrWhiteSpace(syncOptions.Domain)
+            ? new NetworkCredential(syncOptions.Username, syncOptions.Password)
+            : new NetworkCredential(syncOptions.Username, syncOptions.Password, syncOptions.Domain);
+    }
+
     builder.Services.AddSingleton(syncOptions);
     builder.Services.AddSingleton(configuration);
-    builder.Services.AddSingleton<ITfsReadClient>(_ => TfsReadClient.Create(connection));
-    builder.Services.AddSingleton<ISyncSnapshotStore>(services => new EfSyncSnapshotStore(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
-    builder.Services.AddSingleton<ISyncLeaseProvider>(services => new SqlServerSyncLeaseProvider(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
-    builder.Services.AddSingleton<SyncCoordinator>();
-    builder.Services.AddSingleton<ISyncRuntime, ConfiguredSyncRuntime>();
-    builder.Services.AddHostedService<DailySyncHostedService>();
+    builder.Services.AddSingleton<ITfsReadClient>(_ => TfsReadClient.Create(connection, credential: credential));
+
+    if (useInMemoryDemo)
+    {
+        var memStore = new InMemorySyncSnapshotStore();
+        builder.Services.AddSingleton(memStore);
+        builder.Services.AddSingleton<ISyncSnapshotStore>(memStore);
+        builder.Services.AddSingleton<ISyncLeaseProvider>(new InMemorySyncLeaseProvider());
+        builder.Services.AddSingleton<SyncCoordinator>();
+        builder.Services.AddSingleton<SyncSourceStore>();
+        builder.Services.AddSingleton<KanbanStore>();
+        builder.Services.AddSingleton<TaskFieldStore>();
+        builder.Services.AddSingleton<ISyncRuntime, InMemorySyncRuntime>();
+        builder.Services.AddHostedService<DailySyncHostedService>();
+    }
+    else
+    {
+        builder.Services.AddSingleton<ISyncSnapshotStore>(services => new EfSyncSnapshotStore(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
+        builder.Services.AddSingleton<ISyncLeaseProvider>(services => new SqlServerSyncLeaseProvider(services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TrackingDbContext>>()));
+        builder.Services.AddSingleton<SyncCoordinator>();
+        builder.Services.AddSingleton<ISyncRuntime, ConfiguredSyncRuntime>();
+        builder.Services.AddHostedService<DailySyncHostedService>();
+    }
 }
 
 var app = builder.Build();

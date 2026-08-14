@@ -31,6 +31,7 @@ public sealed record UnifiedTaskRow
     public IReadOnlyList<string> Tags { get; init; } = [];
     public string? Notes { get; init; }
     public string? BlockReason { get; init; }
+    public string? TfsState { get; init; }
     public bool IsHistorical { get; init; }
     public TfsTestSummaryDto? TfsTestSummary { get; init; }
     public byte[] RowVersion { get; init; } = [];
@@ -85,6 +86,7 @@ public sealed record UnifiedTaskDto
     public IReadOnlyList<string> Tags { get; init; } = [];
     public string? Notes { get; init; }
     public string? BlockReason { get; init; }
+    public string? TfsState { get; init; }
     public bool IsHistorical { get; init; }
     public TfsTestSummaryDto? TfsTestSummary { get; init; }
     public string RowVersion { get; init; } = string.Empty;
@@ -103,6 +105,7 @@ public sealed record DashboardFilter
     public WorkStatus? Status { get; init; }
     public TaskSource? Source { get; init; }
     public string? Tag { get; init; }
+    public string? TfsState { get; init; }
     public bool IncludeHistorical { get; init; }
 
     public bool HasDateRange => DateFrom is not null || DateTo is not null;

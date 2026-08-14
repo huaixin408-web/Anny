@@ -171,7 +171,7 @@ public sealed class LocalTaskCommandService
     {
         if (string.IsNullOrWhiteSpace(ownerId))
         {
-            throw new InvalidCommandException("A local task requires a test owner.");
+            return string.Empty;
         }
 
         var normalized = ownerId.Trim();
